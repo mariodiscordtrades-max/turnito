@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Entrar — Turnito para negocios</title>
+  <link rel="stylesheet" href="/css/styles.css">
+  <link rel="stylesheet" href="/css/motion.css">
+</head>
+<body>
+  <header class="top"><div class="wrap nav"><a class="logo" href="/">turnito<span>.</span></a><nav id="nav"></nav></div></header>
+  <main class="wrap">
+    <div class="auth">
+      <h1 class="load-in" style="font-size:1.8rem">Turnito para negocios</h1>
+      <p class="muted load-in" style="--d:1">Gestiona tu agenda y comparte tu página de reservas.</p>
+      <div class="tabs load-in" style="--d:2" role="tablist">
+        <button class="tab on" data-mode="login" role="tab">Entrar</button>
+        <button class="tab" data-mode="register" role="tab">Crear cuenta</button>
+      </div>
+      <form id="auth-form" class="card load-in" style="--d:3" novalidate>
+        <div id="auth-error"></div>
+        <div class="field register-only hidden">
+          <label for="a-name">Tu nombre</label>
+          <input id="a-name" name="name" autocomplete="name">
+        </div>
+        <div class="field">
+          <label for="a-email">Correo</label>
+          <input id="a-email" name="email" type="email" autocomplete="email" required>
+        </div>
+        <div class="field pass-field">
+          <label for="a-pass">Contraseña</label>
+          <input id="a-pass" name="password" type="password" autocomplete="current-password" required minlength="8">
+          <div class="hint register-only hidden">Mínimo 8 caracteres y nada obvio como 12345678. Una frase corta funciona muy bien.</div>
+        </div>
+        <p class="hint forgot-only hidden" style="margin:-4px 0 16px">Te enviaremos un enlace para elegir una contraseña nueva. Caduca en 30 minutos.</p>
+        <button class="btn btn-block" type="submit" id="auth-submit">Entrar</button>
+        <p style="text-align:center;margin:14px 0 0" class="small">
+          <a href="#" id="forgot-link" class="login-only">¿Olvidaste tu contraseña?</a>
+          <a href="#" id="back-link" class="forgot-only hidden">← Volver a entrar</a>
+        </p>
+      </form>
+      <div class="demo-note load-in" style="--d:4">¿Solo quieres ver cómo funciona? Entra con la cuenta de prueba <b>demo@turnito.app</b> y la contraseña <b>demo1234</b>.</div>
+    </div>
+  </main>
+  <script type="module" src="/js/entrar.js"></script>
+</body>
+</html>

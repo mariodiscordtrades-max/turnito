@@ -1,0 +1,308 @@
+import {
+  $, api, esc, priceHtml, fmtTime, since, phoneExample, duration, longDate, shortWeekday, dayNum, todayIn, WEEKDAYS,
+  avatarHtml, coverHtml, waLink, toast, renderNav, params, ARROW, busy,
+} from './common.js';
+import { openLightbox } from './lightbox.js';
+
+renderNav();
+
+// Esqueleto mientras llegan los datos del negocio.
+$('#page').className = 'wrap biz-page';
+$('#page').innerHTML = `
+  <div class="skel biz-banner" style="border-radius:20px"></div>
+  <section>
+    <div class="biz-head"><div class="skel" style="width:72px;height:72px;border-radius:18px"></div>
+      <div style="flex:1"><div class="skel" style="height:30px;width:60%;margin-bottom:10px"></div><div class="skel" style="height:14px;width:35%"></div></div></div>
+    <div class="skel" style="height:14px;width:90%;margin:22px 0 10px"></div>
+    <div class="skel" style="height:14px;width:70%;margin-bottom:34px"></div>
+    ${'<div class="skel skel-block"></div>'.repeat(4)}
+  </section>
+  <aside class="card"><div class="skel" style="height:22px;width:55%;margin-bottom:14px"></div><div class="skel" style="height:14px;width:80%"></div></aside>`;
+
+const page = $('#page');
+const slug = params.get('s');
+const state = { biz: null, services: [], gallery: [], service: null, date: null, time: null, req: 0 };
+const WORKS_SHOWN = 9; // fotos visibles en el mosaico; el resto se ve en el visor
+
+async function init() {
+  if (!slug) return notFound();
+  let data;
+  try {
+    data = await api(`/api/businesses/${encodeURIComponent(slug)}`);
+  } catch {
+    return notFound();
+  }
+  state.biz = data.business;
+  state.services = data.services;
+  state.gallery = data.gallery ?? [];
+  document.title = `${state.biz.name} — Agenda tu cita en Turnito`;
+  render(data.hours);
+
+  const pre = Number(params.get('servicio'));
+  if (state.services.some((s) => s.id === pre)) selectService(pre, false);
+}
+
+function notFound() {
+  page.className = 'wrap';
+  page.innerHTML = `<div class="empty" style="margin:48px 0">No encontramos este negocio.<br><a href="/">Volver a buscar</a></div>`;
+}
+
+function render(hours) {
+  const b = state.biz;
+  const byDay = Object.fromEntries(hours.map((h) => [h.weekday, h]));
+  const todayWd = new Date(`${todayIn(b.tz)}T12:00:00Z`).getUTCDay();
+  const order = [1, 2, 3, 4, 5, 6, 0];
+  const hoursRows = order
+    .map((wd) => {
+      const h = byDay[wd];
+      return `<tr class="${wd === todayWd ? 'today' : ''}"><td>${WEEKDAYS[wd]}</td><td>${h ? `${fmtTime(h.open, b)} – ${fmtTime(h.close, b)}` : 'Cerrado'}</td></tr>`;
+    })
+    .join('');
+  const mapUrl = b.address ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${b.address}, ${b.city}, ${b.countryName}`)}` : null;
+
+  const g = state.gallery;
+  const works = g.length
+    ? `<div class="works load-in" style="--d:2">
+        <div class="row-between"><h2 style="margin:0">Trabajos realizados</h2><span class="muted small">${g.length} foto${g.length === 1 ? '' : 's'}</span></div>
+        <div class="works-grid">
+          ${g
+            .slice(0, WORKS_SHOWN)
+            .map(
+              (p, i) => `<button type="button" class="work reveal zoom" style="--i:${i}" data-i="${i}" aria-label="Ver foto ${i + 1}${p.caption ? `: ${esc(p.caption)}` : ''}">
+                <img src="${esc(p.url)}" alt="${esc(p.caption)}" loading="${i < 3 ? 'eager' : 'lazy'}" decoding="async">
+                ${i === WORKS_SHOWN - 1 && g.length > WORKS_SHOWN ? `<span class="work-more">+${g.length - WORKS_SHOWN}</span>` : ''}
+              </button>`,
+            )
+            .join('')}
+        </div>
+      </div>`
+    : '';
+
+  page.className = 'wrap biz-page';
+  page.innerHTML = `
+    ${coverHtml(b, 'biz-banner load-in', '', { eager: true })}
+    <section>
+      <div class="biz-head load-in">
+        ${avatarHtml(b, 'avatar-lg', { eager: true })}
+        <div>
+          <h1>${esc(b.name)}</h1>
+          <span class="pill">${esc(b.categoryLabel)}</span>
+          <span class="muted small">&nbsp;${esc(b.city)}, ${esc(b.countryName)}</span>
+        </div>
+      </div>
+      ${b.description ? `<p class="load-in" style="--d:1">${esc(b.description)}</p>` : ''}
+      ${works}
+
+      <h2 class="load-in" style="margin-top:28px;--d:2">Servicios</h2>
+      <p class="muted small load-in" style="--d:2">Elige un servicio para ver los horarios disponibles.${
+        b.usdRate ? ` Precios en dólares; el equivalente en bolívares usa la tasa del negocio (${esc(since(b.usdRateAt))}).` : ''
+      }</p>
+      <div class="svc-list" id="svc-list">
+        ${
+          state.services.length
+            ? state.services
+                .map(
+                  (s, i) => `
+          <button type="button" class="svc reveal" style="--i:${i}" data-id="${s.id}">
+            <div><div class="svc-name">${esc(s.name)}</div><div class="muted small">${duration(s.duration)}</div></div>
+            <div class="svc-right"><div class="svc-price">${priceHtml(s.price, b, { block: true })}</div><div class="small" style="color:var(--brand)">Agendar</div></div>
+          </button>`,
+                )
+                .join('')
+            : '<div class="empty">Este negocio aún no publicó sus servicios.</div>'
+        }
+      </div>
+
+      <div class="info-grid">
+        <div class="card reveal">
+          <h3>Horario</h3>
+          <table class="hours-table">${hoursRows}</table>
+        </div>
+        <div class="card reveal" style="--i:1">
+          <h3>Ubicación y contacto</h3>
+          ${b.address ? `<p>${esc(b.address)}<br><span class="muted">${esc(b.city)}</span></p>` : ''}
+          <div class="actions">
+            ${mapUrl ? `<a class="btn btn-ghost btn-sm" href="${esc(mapUrl)}" target="_blank" rel="noopener">Ver en el mapa</a>` : ''}
+            ${b.whatsapp ? `<a class="btn btn-wa btn-sm" href="${esc(waLink(b.whatsapp, `Hola ${b.name}, te escribo desde Turnito.`))}" target="_blank" rel="noopener">WhatsApp</a>` : ''}
+          </div>
+        </div>
+        ${
+          b.paymentMethods.length || b.paymentNotes
+            ? `<div class="card reveal" style="--i:2;grid-column:1/-1">
+          <h3>Formas de pago</h3>
+          ${paymentBlock(b)}
+        </div>`
+            : ''
+        }
+      </div>
+    </section>
+
+    <aside class="card booking load-in" style="--d:2" id="booking">
+      <h2>Agenda tu cita</h2>
+      <p class="muted small" id="booking-hint">Elige un servicio de la lista para empezar.</p>
+      <div id="booking-body"></div>
+    </aside>`;
+
+  $('.works-grid')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('.work');
+    if (btn) openLightbox(state.gallery, Number(btn.dataset.i));
+  });
+
+  $('#svc-list').addEventListener('click', (e) => {
+    const btn = e.target.closest('.svc');
+    if (btn) selectService(Number(btn.dataset.id), true);
+  });
+}
+
+function paymentBlock(b) {
+  return `${b.paymentMethods.length ? `<div class="pay-chips">${b.paymentMethods.map((p) => `<span class="pay-chip">${esc(p.label)}</span>`).join('')}</div>` : ''}
+    ${b.paymentNotes ? `<p class="pay-notes">${esc(b.paymentNotes)}</p>` : ''}`;
+}
+
+async function selectService(id, scroll) {
+  state.service = state.services.find((s) => s.id === id);
+  state.date = null;
+  state.time = null;
+  for (const el of document.querySelectorAll('.svc')) el.classList.toggle('on', Number(el.dataset.id) === id);
+  $('#booking-hint').innerHTML = `<b>${esc(state.service.name)}</b> · ${duration(state.service.duration)} · ${priceHtml(state.service.price, state.biz)}`;
+
+  const body = $('#booking-body');
+  body.innerHTML = `
+    <div class="booking-step"><div class="step-label">1. Elige el día</div>
+    <div class="days" id="days">${'<div class="skel" style="flex:0 0 58px;height:58px;border-radius:12px"></div>'.repeat(5)}</div></div>
+    <div id="slots-wrap"></div>
+    <div id="form-wrap"></div>`;
+  if (scroll && window.innerWidth < 860) $('#booking').scrollIntoView({ behavior: 'smooth' });
+
+  const req = ++state.req;
+  try {
+    const { days } = await api(`/api/businesses/${encodeURIComponent(slug)}/days?service=${id}`);
+    if (req !== state.req) return; // el usuario eligió otro servicio mientras cargaba
+    $('#days').innerHTML = days
+      .map(
+        (d) => `<button type="button" class="day" data-date="${d.date}" ${d.free ? '' : 'disabled'} title="${esc(longDate(d.date))}">
+          <small>${esc(shortWeekday(d.date))}</small><b>${dayNum(d.date)}</b></button>`,
+      )
+      .join('');
+    $('#days').onclick = (e) => {
+      const btn = e.target.closest('.day');
+      if (btn && !btn.disabled) selectDate(btn.dataset.date);
+    };
+    const first = days.find((d) => d.free);
+    if (first) selectDate(first.date);
+    else $('#slots-wrap').innerHTML = '<p class="muted">No hay horarios libres en las próximas semanas. Escribe al negocio por WhatsApp.</p>';
+  } catch (err) {
+    if (req === state.req) $('#days').innerHTML = `<p class="muted">${esc(err.message)}</p>`;
+  }
+}
+
+async function selectDate(date) {
+  state.date = date;
+  state.time = null;
+  for (const el of document.querySelectorAll('.day')) el.classList.toggle('on', el.dataset.date === date);
+  $('#form-wrap').innerHTML = '';
+  const wrap = $('#slots-wrap');
+  wrap.innerHTML = `<div class="booking-step"><div class="step-label">2. Elige la hora · <span style="text-transform:none;letter-spacing:0">${esc(longDate(date))}</span></div><div class="slots">${'<div class="skel" style="height:40px"></div>'.repeat(8)}</div></div>`;
+  const slotsHolder = () => wrap.querySelector('.booking-step').lastElementChild;
+  const req = ++state.req;
+  try {
+    const { slots } = await api(`/api/businesses/${encodeURIComponent(slug)}/slots?service=${state.service.id}&date=${date}`);
+    if (req !== state.req) return; // el usuario cambió de día o de servicio mientras cargaba
+    slotsHolder().outerHTML = slots.length
+      ? `<div class="slots" id="slots">${slots
+          .map((t, i) => `<button type="button" class="slot booking-step" style="animation-delay:${Math.min(i, 16) * 25}ms" data-time="${t}">${fmtTime(t, state.biz)}</button>`)
+          .join('')}</div>`
+      : '<p class="muted">Este día se llenó. Prueba con otro.</p>';
+    const el = $('#slots');
+    if (el) {
+      el.onclick = (e) => {
+        const btn = e.target.closest('.slot');
+        if (btn) selectTime(btn.dataset.time);
+      };
+    }
+  } catch (err) {
+    if (req === state.req) slotsHolder().outerHTML = `<p class="muted">${esc(err.message)}</p>`;
+  }
+}
+
+function selectTime(time) {
+  state.time = time;
+  for (const el of document.querySelectorAll('.slot')) el.classList.toggle('on', el.dataset.time === time);
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem('turnito:cliente') || '{}');
+  } catch {}
+  const wrap = $('#form-wrap');
+  wrap.innerHTML = `
+    <div class="booking-step"><div class="step-label">3. Tus datos</div>
+    <form id="book-form" novalidate>
+      <div id="book-error"></div>
+      <div class="field">
+        <label for="f-name">Nombre</label>
+        <input id="f-name" name="name" autocomplete="name" required value="${esc(saved.name || '')}">
+      </div>
+      <div class="field">
+        <label for="f-phone">Celular (WhatsApp)</label>
+        ${
+          phoneExample(state.biz)
+            ? `<input id="f-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" required placeholder="${phoneExample(state.biz)}" value="${esc(saved.phone || '')}">`
+            : `<div class="phone-input"><span>+${esc(state.biz.prefix)}</span><input id="f-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel-national" required value="${esc(saved.phone || '')}"></div>`
+        }
+        <div class="hint">El negocio lo usará solo para confirmar o recordarte la cita.</div>
+      </div>
+      <div class="field">
+        <label for="f-note">Nota para el negocio <span class="muted">(opcional)</span></label>
+        <textarea id="f-note" name="note" maxlength="300" rows="2" placeholder="Ej.: degradado bajito, por favor"></textarea>
+      </div>
+      <label class="small" style="display:flex;gap:8px;align-items:center;font-weight:500;margin:-4px 0 12px">
+        <input type="checkbox" name="remember" style="width:auto" ${saved.name ? 'checked' : ''}> Recordar mi nombre y celular en este dispositivo
+      </label>
+      <div class="summary"><b>${esc(state.service.name)}</b>${esc(longDate(state.date))} a las ${esc(fmtTime(time, state.biz))} · ${priceHtml(state.service.price, state.biz)}</div>
+      ${
+        state.biz.paymentMethods.length
+          ? `<p class="hint" style="margin:-6px 0 14px">Pagas en el negocio con: ${state.biz.paymentMethods.map((p) => esc(p.label)).join(', ')}.</p>`
+          : ''
+      }
+      <button class="btn btn-block btn-lg" type="submit">Confirmar cita ${ARROW}</button>
+      ${state.biz.paymentMethods.length ? '' : '<p class="hint" style="text-align:center;margin-top:10px">Pagas directamente en el negocio.</p>'}
+    </form></div>`;
+  $('#book-form').addEventListener('submit', submit);
+  wrap.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+async function submit(e) {
+  e.preventDefault();
+  const form = e.target;
+  const btn = form.querySelector('button[type=submit]');
+  const name = form.name.value.trim();
+  const phone = form.phone.value.trim();
+  const errBox = $('#book-error');
+  if (name.length < 2) return showErr('Escribe tu nombre.');
+  if (phone.replace(/\D/g, '').length < 7) return showErr('Escribe tu número de celular.');
+
+  const restore = busy(btn);
+  try {
+    const { code } = await api(`/api/businesses/${encodeURIComponent(slug)}/appointments`, {
+      method: 'POST',
+      body: { serviceId: state.service.id, date: state.date, time: state.time, name, phone, note: form.note.value },
+    });
+    // Solo si la persona lo pidió (en un equipo compartido no queremos dejar sus datos a la vista).
+    try {
+      if (form.remember.checked) localStorage.setItem('turnito:cliente', JSON.stringify({ name, phone }));
+      else localStorage.removeItem('turnito:cliente');
+    } catch {} // recordar los datos es opcional; la cita ya está creada
+    location.href = `/reserva?c=${encodeURIComponent(code)}&nueva=1`;
+  } catch (err) {
+    restore();
+    if (err.status === 409) {
+      toast(err.message, 'err');
+      selectDate(state.date);
+    } else showErr(err.message);
+  }
+
+  function showErr(msg) {
+    errBox.innerHTML = `<div class="error-msg">${esc(msg)}</div>`;
+  }
+}
+
+init();

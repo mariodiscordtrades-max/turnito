@@ -1,0 +1,5 @@
+# Finales de línea LF en el repositorio (iguales en Windows, Vercel y GitHub).
+* text=auto eol=lf
+*.png binary
+*.jpg binary
+*.webp binary

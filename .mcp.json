@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "codex-cli": {
+      "type": "stdio",
+      "command": "cmd",
+      "args": ["/c", "npx", "-y", "codex-mcp-server"],
+      "env": {}
+    }
+  }
+}

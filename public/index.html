@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Turnito — Agenda tu cita en segundos</title>
+  <meta name="description" content="Agenda tu cita en barberías, peluquerías, uñas y spas de Venezuela. Sin crear cuenta, con confirmación por WhatsApp.">
+  <link rel="stylesheet" href="/css/styles.css">
+  <link rel="stylesheet" href="/css/motion.css">
+</head>
+<body>
+  <header class="top"><div class="wrap nav"><a class="logo" href="/">turnito<span>.</span></a><nav id="nav"></nav></div></header>
+
+  <main>
+    <section class="hero">
+      <div class="wrap hero-grid">
+        <div>
+          <h1 class="load-in" style="--d:0">Tu próxima cita, <em>en tres toques</em>.</h1>
+          <p class="lead load-in" style="--d:1">Barberías, peluquerías, uñas y spas en Maracaibo, Caracas, Valencia y toda Venezuela. Agenda sin crear cuenta y escríbele al negocio directo por WhatsApp.</p>
+          <form id="search" class="search load-in" style="--d:2" role="search">
+            <input name="q" placeholder="¿Qué buscas? Corte, uñas, cejas…" aria-label="Qué buscas">
+            <input name="city" placeholder="Ciudad (ej. Maracaibo)" aria-label="Ciudad" list="cities-list" autocomplete="off">
+            <datalist id="cities-list"></datalist>
+            <button class="btn" type="submit">Buscar
+              <svg class="arrow" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 8h10m-4-4 4 4-4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </button>
+          </form>
+          <div id="cats" class="chips load-in" style="--d:3" aria-label="Categorías"></div>
+          <div class="trust load-in" style="--d:4">
+            <span><svg viewBox="0 0 16 16" fill="none"><path d="M3.5 8.5l3 3 6-7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg> Sin crear cuenta</span>
+            <span><svg viewBox="0 0 16 16" fill="none"><path d="M3.5 8.5l3 3 6-7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg> Confirmación al instante</span>
+            <span><svg viewBox="0 0 16 16" fill="none"><path d="M3.5 8.5l3 3 6-7" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg> Paga con Pago Móvil, Zelle o efectivo</span>
+          </div>
+        </div>
+
+        <div class="hero-art" aria-hidden="true">
+          <div class="float-wrap fw-1">
+            <div class="float-card">
+              <div class="fc-row">
+                <div class="avatar sm" style="background:hsl(152 55% 40%)">BC</div>
+                <div><b>Barbería El Catire</b><small>Corte + barba · 45 min · $9</small></div>
+              </div>
+              <div class="fc-slots"><span>4:00 pm</span><span class="on">4:30 pm</span><span>5:00 pm</span><span>5:30 pm</span></div>
+            </div>
+          </div>
+          <div class="float-wrap fw-2">
+            <div class="float-card fc-ok">
+              <div class="check-badge"><svg viewBox="0 0 24 24" fill="none"><path d="M5 12.5l4.5 4.5L19 7.5" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg></div>
+              <div><b>¡Cita confirmada!</b><small>Hoy a las 4:30 pm</small></div>
+            </div>
+          </div>
+          <div class="float-wrap fw-3">
+            <div class="float-card fc-wa">
+              <small>WhatsApp</small>
+              <p>¡Epa, Luis! 👋 Te recordamos tu cita de hoy a las 4:30 pm. ¡Te esperamos!</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="how">
+      <div class="wrap">
+        <h2 class="reveal">Reservar nunca fue tan fácil</h2>
+        <p class="muted sub reveal" style="--i:1">Sin llamadas, sin esperar respuesta, sin descargar nada.</p>
+        <div class="steps">
+          <div class="step reveal" style="--i:0"><h3>Busca</h3><p>Encuentra barberías, salones y spas en tu ciudad y compara precios.</p></div>
+          <div class="step reveal" style="--i:1"><h3>Elige tu hora</h3><p>Ves solo los horarios libres de verdad. Toca el que te sirva.</p></div>
+          <div class="step reveal" style="--i:2"><h3>Listo</h3><p>Tu cita queda confirmada al instante y ves cómo pagar: Pago Móvil, Zelle, efectivo…</p></div>
+        </div>
+      </div>
+    </section>
+
+    <section class="wrap" id="resultados">
+      <div class="section-head reveal">
+        <h2 id="results-title">Negocios en Turnito</h2>
+        <span id="results-count" class="muted small"></span>
+      </div>
+      <div id="results" class="grid"></div>
+    </section>
+
+    <section class="for-biz" id="negocios">
+      <div class="wrap biz-grid">
+        <div class="reveal from-left">
+          <span class="eyebrow">Para negocios</span>
+          <h2>Llena tu agenda sin pasarte el día respondiendo WhatsApp.</h2>
+          <p>Crea tu página de citas en cinco minutos, compártela en tu Instagram y tu estado de WhatsApp, y deja que tus clientes elijan su hora solos.</p>
+          <a class="btn btn-light btn-lg" href="/entrar?registro=1">Crear mi página gratis
+            <svg class="arrow" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M3 8h10m-4-4 4 4-4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+          </a>
+        </div>
+        <ul class="features">
+          <li class="reveal from-right" style="--i:0"><strong>Tu enlace de reservas</strong>Ponlo en tu biografía de Instagram o en tu estado de WhatsApp.</li>
+          <li class="reveal from-right" style="--i:1"><strong>Sin doble reserva</strong>Turnito respeta tu horario y cuántos clientes atiendes a la vez.</li>
+          <li class="reveal from-right" style="--i:2"><strong>Recordatorios en un toque</strong>El mensaje de WhatsApp sale escrito, solo tienes que enviarlo.</li>
+          <li class="reveal from-right" style="--i:3"><strong>Precios en dólares y bolívares</strong>Pon tu tasa del día y Turnito muestra el equivalente en Bs. al lado de cada precio.</li>
+          <li class="reveal from-right" style="--i:4"><strong>Tus clientes no necesitan cuenta</strong>Nombre y celular. Nada de contraseñas que olvidar.</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot"><div class="wrap">© Turnito · Hecho para Venezuela 🇻🇪</div></footer>
+  <script type="module" src="/js/home.js"></script>
+</body>
+</html>

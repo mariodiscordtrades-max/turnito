@@ -1,0 +1,123 @@
+import { $, api, esc, priceHtml, fmtTime, longDate, titleDate, waLink, toast, renderNav, params, CHECK, confetti } from './common.js';
+
+renderNav();
+
+const box = $('#ticket');
+const code = params.get('c');
+const isNew = params.get('nueva') === '1';
+
+const STATUS = {
+  confirmada: [CHECK, isNew ? '¡Listo, tu cita quedó agendada!' : 'Tu cita está confirmada', ''],
+  completada: [CHECK, 'Cita completada', ''],
+  cancelada: ['✕', 'Esta cita fue cancelada', 'cancel'],
+  no_asistio: ['!', 'Cita marcada como no asistida', 'cancel'],
+};
+
+async function load() {
+  if (!code) return notFound();
+  try {
+    const { appointment } = await api(`/api/appointments/${encodeURIComponent(code)}`);
+    render(appointment);
+    if (isNew && appointment.status === 'confirmada') {
+      setTimeout(confetti, 250);
+      history.replaceState(null, '', `/reserva?c=${encodeURIComponent(code)}`); // sin confeti al recargar
+    }
+  } catch {
+    notFound();
+  }
+}
+
+function notFound() {
+  box.innerHTML = '<div class="empty">No encontramos esta cita. Revisa el enlace.</div>';
+}
+
+function render(a) {
+  const b = a.business;
+  const [icon, title, cls] = STATUS[a.status] ?? STATUS.confirmada;
+  const msg = `Hola ${b.name}, soy ${a.clientName}. Tengo una cita el ${longDate(a.date)} a las ${fmtTime(a.start, b)} (${a.serviceName}).`;
+  const link = `${location.origin}/reserva?c=${encodeURIComponent(a.code)}`;
+
+  box.innerHTML = `
+    <div class="card load-in">
+      <div class="ticket-status">
+        <div class="ticket-icon ${cls}">${icon}</div>
+        <div><h1 style="font-size:1.5rem;margin:0">${esc(title)}</h1>
+        ${a.status === 'confirmada' ? '<div class="muted small">Guarda este enlace para ver o cancelar tu cita.</div>' : ''}</div>
+      </div>
+      <dl>
+        <dt>Negocio</dt><dd><a href="/negocio?s=${encodeURIComponent(b.slug)}">${esc(b.name)}</a></dd>
+        <dt>Servicio</dt><dd>${esc(a.serviceName)}</dd>
+        <dt>Día</dt><dd>${esc(titleDate(a.date))}</dd>
+        <dt>Hora</dt><dd>${esc(fmtTime(a.start, b))} – ${esc(fmtTime(a.end, b))}</dd>
+        <dt>Precio</dt><dd>${priceHtml(a.price, b)} <span class="muted small">(pagas en el negocio)</span></dd>
+        ${
+          b.paymentMethods.length || b.paymentNotes
+            ? `<dt>Cómo pagar</dt><dd>${b.paymentMethods.map((p) => esc(p.label)).join(', ')}${
+                b.paymentNotes ? `<div class="pay-notes" style="margin-top:6px;font-weight:400">${esc(b.paymentNotes)}</div>` : ''
+              }</dd>`
+            : ''
+        }
+        ${b.address ? `<dt>Dirección</dt><dd>${esc(b.address)}, ${esc(b.city)}</dd>` : ''}
+        <dt>A nombre de</dt><dd>${esc(a.clientName)}</dd>
+      </dl>
+      <div class="actions">
+        ${a.status === 'confirmada' ? '<button class="btn btn-ghost btn-sm" id="ics">Añadir a mi calendario</button>' : ''}
+        ${b.whatsapp ? `<a class="btn btn-wa btn-sm" target="_blank" rel="noopener" href="${esc(waLink(b.whatsapp, msg))}">Escribir al negocio</a>` : ''}
+        <button class="btn btn-ghost btn-sm" id="copy">Copiar enlace</button>
+        ${a.canCancel ? '<button class="btn btn-danger btn-sm" id="cancel">Cancelar cita</button>' : ''}
+      </div>
+    </div>
+    ${a.status === 'cancelada' ? `<p style="text-align:center;margin-top:18px"><a class="btn" href="/negocio?s=${encodeURIComponent(b.slug)}">Agendar otra hora</a></p>` : ''}`;
+
+  $('#copy').onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(link);
+      toast('Enlace copiado');
+    } catch {
+      prompt('Copia este enlace:', link);
+    }
+  };
+  $('#ics')?.addEventListener('click', () => downloadIcs(a, link));
+  $('#cancel')?.addEventListener('click', async () => {
+    if (!confirm('¿Seguro que quieres cancelar esta cita?')) return;
+    try {
+      const { appointment } = await api(`/api/appointments/${encodeURIComponent(a.code)}/cancel`, { method: 'POST' });
+      render(appointment);
+      toast('Cita cancelada');
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  });
+}
+
+function downloadIcs(a, link) {
+  const b = a.business;
+  const stamp = (d, t) => `${d.replaceAll('-', '')}T${t.replace(':', '')}00`;
+  const clean = (s) => String(s).replace(/[\\;,]/g, (c) => `\\${c}`).replace(/\n/g, '\\n');
+  const ics = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'PRODID:-//Turnito//ES',
+    'BEGIN:VEVENT',
+    `UID:${crypto.randomUUID()}@turnito`, // no exponer el código de la cita
+    `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}Z`,
+    `DTSTART;TZID=${b.tz}:${stamp(a.date, a.start)}`,
+    `DTEND;TZID=${b.tz}:${stamp(a.date, a.end)}`,
+    `SUMMARY:${clean(`${a.serviceName} en ${b.name}`)}`,
+    `LOCATION:${clean([b.address, b.city].filter(Boolean).join(', '))}`,
+    `DESCRIPTION:${clean(`Ver o cancelar: ${link}`)}`,
+    'BEGIN:VALARM',
+    'TRIGGER:-PT2H',
+    'ACTION:DISPLAY',
+    'DESCRIPTION:Recordatorio de tu cita',
+    'END:VALARM',
+    'END:VEVENT',
+    'END:VCALENDAR',
+  ].join('\r\n');
+  const url = URL.createObjectURL(new Blob([ics], { type: 'text/calendar' }));
+  const el = Object.assign(document.createElement('a'), { href: url, download: 'cita-turnito.ics' });
+  el.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+load();

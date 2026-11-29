@@ -1,0 +1,6 @@
+data/
+scripts/
+.claude/
+.mcp.json
+README.md
+.env*

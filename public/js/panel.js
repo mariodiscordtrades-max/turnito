@@ -1,0 +1,935 @@
+import {
+  $, $$, api, esc, money, bs, priceHtml, fmtTime, since, parseDecimal, duration, longDate, titleDate, todayIn, addDays, WEEKDAYS,
+  waLink, toast, params, countUp, avatarHtml, coverHtml, compressImage, uploadImage,
+} from './common.js';
+
+const app = $('#app');
+const state = { user: null, biz: null, config: null, tab: params.get('tab') || 'agenda', date: null };
+const STATUS_LABEL = { confirmada: 'Confirmada', completada: 'Atendida', cancelada: 'Cancelada', no_asistio: 'No asistió' };
+
+async function init() {
+  const [me, config] = await Promise.all([api('/api/me'), api('/api/config')]);
+  if (!me.user) return location.replace('/entrar');
+  state.user = me.user;
+  state.biz = me.business;
+  state.config = config;
+
+  $('#nav').innerHTML = `<a class="link" href="/">Buscar</a><button class="btn btn-ghost btn-sm" id="logout">Salir</button>`;
+  $('#logout').onclick = async () => {
+    try {
+      await api('/api/auth/logout', { method: 'POST' });
+      location.href = '/';
+    } catch (err) {
+      toast(`No se pudo cerrar sesión: ${err.message}`, 'err');
+    }
+  };
+
+  if (!state.biz) return renderSetup();
+  state.date = todayIn(state.biz.tz);
+  renderShell();
+}
+
+// ---------- Primer paso: crear el negocio ----------
+
+function renderSetup() {
+  app.innerHTML = `
+    <div class="form-card" style="margin:0 auto">
+      <h1>Hola, ${esc(state.user.name.split(' ')[0])} 👋</h1>
+      <p class="muted">Cuéntanos de tu negocio. Podrás cambiar todo después.</p>
+      <div class="card">${businessForm({ country: state.config.defaultCountry, capacity: 1, paymentMethods: [] })}</div>
+    </div>`;
+  bindBusinessForm(true);
+}
+
+function businessForm(b) {
+  const opts = (obj, sel, label = (v) => v) =>
+    Object.entries(obj)
+      .map(([k, v]) => `<option value="${esc(k)}" ${k === sel ? 'selected' : ''}>${esc(label(v))}</option>`)
+      .join('');
+  return `
+    <form id="biz-form" novalidate>
+      <div id="biz-error"></div>
+      <div class="field"><label for="b-name">Nombre del negocio</label><input id="b-name" name="name" value="${esc(b.name || '')}" required></div>
+      <div class="field-row">
+        <div class="field"><label for="b-cat">Categoría</label><select id="b-cat" name="category">${opts(state.config.categories, b.category)}</select></div>
+        <div class="field"><label for="b-country">País</label><select id="b-country" name="country">${opts(state.config.countries, b.country, (c) => c.name)}</select></div>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label for="b-city">Ciudad</label>
+          <input id="b-city" name="city" value="${esc(b.city || '')}" list="b-cities" autocomplete="off" required>
+          <datalist id="b-cities"></datalist>
+        </div>
+        <div class="field"><label for="b-address">Dirección</label><input id="b-address" name="address" value="${esc(b.address || '')}" placeholder="Av., calle, sector o centro comercial"></div>
+      </div>
+      <div class="field-row">
+        <div class="field">
+          <label for="b-wa">WhatsApp del negocio</label>
+          <div id="wa-field"></div>
+        </div>
+        <div class="field">
+          <label for="b-cap">¿Cuántos clientes atiendes a la vez?</label>
+          <input id="b-cap" name="capacity" type="number" min="1" max="20" value="${esc(b.capacity ?? 1)}">
+          <div class="hint">Por ejemplo, el número de sillas o profesionales.</div>
+        </div>
+      </div>
+      <div class="field"><label for="b-desc">Descripción</label><textarea id="b-desc" name="description" maxlength="600" placeholder="¿Qué te hace especial?">${esc(b.description || '')}</textarea></div>
+      <div class="field">
+        <label>Formas de pago que aceptas</label>
+        <div class="check-grid" id="pay-box"></div>
+      </div>
+      <div class="field">
+        <label for="b-paynotes">Indicaciones de pago <span class="muted">(opcional)</span></label>
+        <textarea id="b-paynotes" name="paymentNotes" maxlength="300" rows="2" placeholder="Ej.: Pago Móvil: Banesco, 0414-1234567, V-12.345.678. Abono del 50 % para confirmar.">${esc(b.paymentNotes || '')}</textarea>
+        <div class="hint">Se muestra en tu página y en la confirmación de cada cita.</div>
+      </div>
+      <button class="btn" type="submit">${b.slug ? 'Guardar cambios' : 'Crear mi página'}</button>
+    </form>`;
+}
+
+/** Número guardado (584141234567) como lo escribiría el dueño: 0414-1234567 en Venezuela. */
+function localPhone(full, country) {
+  if (!full) return '';
+  const p = state.config.countries[country]?.prefix || '';
+  if (!full.startsWith(p)) return `+${full}`;
+  const local = full.slice(p.length);
+  return country === 'VE' ? `0${local.slice(0, 3)}-${local.slice(3)}` : local;
+}
+
+/** Partes del formulario que dependen del país: WhatsApp, ciudades sugeridas y formas de pago. */
+function renderCountryFields(form, country, values) {
+  const c = state.config.countries[country];
+  $('#wa-field').innerHTML =
+    country === 'VE'
+      ? `<input id="b-wa" name="whatsapp" type="tel" placeholder="0414-1234567" value="${esc(values.whatsapp)}" required>`
+      : `<div class="phone-input"><span>+${esc(c.prefix)}</span><input id="b-wa" name="whatsapp" type="tel" value="${esc(values.whatsapp)}" required></div>`;
+  $('#b-cities').innerHTML = (state.config.cities[country] ?? []).map((n) => `<option value="${esc(n)}">`).join('');
+  const options = state.config.paymentMethods[country] ?? state.config.paymentMethods.default;
+  $('#pay-box').innerHTML = Object.entries(options)
+    .map(([k, label]) => `<label><input type="checkbox" name="pay" value="${esc(k)}" ${values.pay.includes(k) ? 'checked' : ''}> ${esc(label)}</label>`)
+    .join('');
+}
+
+function bindBusinessForm(isNew) {
+  const form = $('#biz-form');
+  const b = isNew ? {} : state.biz;
+  renderCountryFields(form, form.country.value, {
+    whatsapp: localPhone(b.whatsapp, form.country.value),
+    pay: (b.paymentMethods ?? []).map((p) => p.key),
+  });
+  form.country.onchange = () =>
+    renderCountryFields(form, form.country.value, {
+      whatsapp: form.whatsapp.value,
+      pay: $$('input[name=pay]:checked', form).map((i) => i.value),
+    });
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = form.querySelector('button[type=submit]');
+    btn.disabled = true;
+    try {
+      const data = Object.fromEntries(new FormData(form));
+      delete data.pay;
+      const paymentMethods = $$('input[name=pay]:checked', form).map((i) => i.value);
+      const { business } = await api('/api/my/business', {
+        method: 'POST',
+        body: { ...data, capacity: Number(data.capacity), paymentMethods },
+      });
+      state.biz = business;
+      if (isNew) {
+        state.date = todayIn(business.tz);
+        state.tab = 'servicios';
+        renderShell();
+        toast('¡Página creada! Ahora agrega tus servicios.');
+      } else {
+        renderShell();
+        toast('Cambios guardados');
+      }
+    } catch (err) {
+      $('#biz-error').innerHTML = `<div class="error-msg">${esc(err.message)}</div>`;
+      btn.disabled = false;
+    }
+  };
+}
+
+// ---------- Estructura del panel ----------
+
+const TABS = [['agenda', 'Agenda'], ['servicios', 'Servicios'], ['horario', 'Horario'], ['fotos', 'Fotos'], ['perfil', 'Perfil']];
+
+// Iconos de trazo (heredan el color del texto).
+const svg = (paths) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${paths}</svg>`;
+const ICON = {
+  agenda: svg('<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/>'),
+  servicios: svg('<circle cx="6" cy="7" r="3"/><circle cx="6" cy="17" r="3"/><path d="M8.6 8.6 20 18M8.6 15.4 20 6"/>'),
+  horario: svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
+  fotos: svg('<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>'),
+  perfil: svg('<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/>'),
+  copy: svg('<rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>'),
+  check: svg('<path d="m5 12.5 4.5 4.5L19 7.5"/>'),
+  external: svg('<path d="M14 4h6v6M20 4l-9 9M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>'),
+  rate: svg('<path d="M7 4v16M7 4 4 7M7 4l3 3M17 20V4M17 20l-3-3M17 20l3-3"/>'),
+};
+
+/** ¿La tasa es de hoy (hora de Venezuela del navegador)? */
+const rateIsToday = (ms) => ms && new Date(ms).toDateString() === new Date().toDateString();
+
+function rateChip(b, editing = false) {
+  if (editing) {
+    return `<form class="rate-chip editing" id="rate-form" novalidate>
+      <span class="rate-ico">${ICON.rate}</span>
+      <label class="rate-text" for="rate"><span class="rate-label">Tasa del día · Bs. por $</span>
+        <input id="rate" name="rate" inputmode="decimal" placeholder="Ej. 98,50" value="${b.usdRate ? esc(String(b.usdRate).replace('.', ',')) : ''}" autocomplete="off">
+      </label>
+      <button class="pill-btn primary" type="submit">Guardar</button>
+      <button class="pill-btn" type="button" id="rate-cancel">Cancelar</button>
+    </form>`;
+  }
+  const stale = b.usdRate && !rateIsToday(b.usdRateAt);
+  return `<div class="rate-chip ${b.usdRate ? '' : 'empty'} ${stale ? 'stale' : ''}" id="rate-box">
+    <span class="rate-ico">${ICON.rate}</span>
+    <div class="rate-text">
+      <span class="rate-label">Tasa del día</span>
+      <b>${b.usdRate ? `${esc(bs(b.usdRate))} <small>por $</small>` : 'Sin definir'}</b>
+      <span class="rate-when">${
+        !b.usdRate ? 'Ponla para mostrar precios en Bs.' : stale ? `Es del ${esc(since(b.usdRateAt))} · actualízala` : `Actualizada ${esc(since(b.usdRateAt))}`
+      }</span>
+    </div>
+    <button class="pill-btn" type="button" id="rate-edit">${b.usdRate ? 'Editar' : 'Poner tasa'}</button>
+  </div>`;
+}
+
+function bindRate() {
+  const b = state.biz;
+  const swap = (editing) => {
+    ($('#rate-form') || $('#rate-box')).outerHTML = rateChip(b, editing);
+    bindRate();
+    if (editing) $('#rate').select();
+  };
+  $('#rate-edit')?.addEventListener('click', () => swap(true));
+  $('#rate-cancel')?.addEventListener('click', () => swap(false));
+  $('#rate-form')?.addEventListener('keydown', (e) => e.key === 'Escape' && swap(false));
+  $('#rate-form')?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const rate = parseDecimal(e.target.rate.value);
+    if (Number.isNaN(rate)) return toast('Escribe la tasa como un número, por ejemplo 98,50', 'err');
+    try {
+      const { business } = await api('/api/my/rate', { method: 'PUT', body: { rate } });
+      state.biz = business;
+      toast(rate ? 'Tasa guardada: tus precios ya muestran el equivalente en Bs.' : 'Tasa borrada: tus precios se muestran solo en $.');
+      $('#rate-form').outerHTML = rateChip(business);
+      bindRate();
+      if (state.tab === 'agenda') renderTab(); // los ingresos en Bs. dependen de la tasa
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  });
+}
+
+function renderShell() {
+  const b = state.biz;
+  const link = `${location.origin}/negocio?s=${encodeURIComponent(b.slug)}`;
+  const shortLink = link.replace(/^https?:\/\//, '');
+  app.innerHTML = `
+    <header class="ph load-in">
+      ${coverHtml(b, 'ph-cover', '', { eager: true })}
+      <div class="ph-body">
+        ${avatarHtml(b, 'ph-avatar', { eager: true })}
+        <div class="ph-info">
+          <h1>${esc(b.name)}</h1>
+          <p class="ph-meta">${esc(b.categoryLabel)} · ${esc(b.city)}</p>
+        </div>
+        <a class="btn btn-sm ph-view" href="${esc(link)}" target="_blank" rel="noopener">Ver mi página ${ICON.external}</a>
+      </div>
+      <div class="ph-bar">
+        <div class="share-pill">
+          <span class="share-label">Tu enlace</span>
+          <span class="share-url" title="${esc(link)}">${esc(shortLink)}</span>
+          <button class="pill-btn" type="button" id="copy-link">${ICON.copy}<span>Copiar</span></button>
+        </div>
+        ${b.bolivares ? rateChip(b) : ''}
+      </div>
+    </header>
+    <div id="no-svc"></div>
+    <nav class="ptabs" role="tablist">${TABS.map(
+      ([k, l]) => `<button class="ptab ${k === state.tab ? 'on' : ''}" data-tab="${k}" role="tab" aria-selected="${k === state.tab}">${ICON[k]}<span>${l}</span></button>`,
+    ).join('')}</nav>
+    <section id="tab"></section>`;
+
+  bindRate();
+
+  $('#copy-link').onclick = async (e) => {
+    const btn = e.currentTarget;
+    try {
+      await navigator.clipboard.writeText(link);
+      btn.classList.add('copied');
+      btn.innerHTML = `${ICON.check}<span>Copiado</span>`;
+      toast('Enlace copiado. Pégalo en tu Instagram o en tu estado de WhatsApp.');
+      setTimeout(() => {
+        btn.classList.remove('copied');
+        btn.innerHTML = `${ICON.copy}<span>Copiar</span>`;
+      }, 2200);
+    } catch {
+      prompt('Copia tu enlace:', link);
+    }
+  };
+  for (const t of $$('.ptab')) {
+    t.onclick = () => {
+      state.tab = t.dataset.tab;
+      for (const x of $$('.ptab')) {
+        x.classList.toggle('on', x === t);
+        x.setAttribute('aria-selected', x === t);
+      }
+      t.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+      history.replaceState(null, '', `?tab=${state.tab}`);
+      renderTab();
+    };
+  }
+  checkServices();
+  renderTab();
+}
+
+async function checkServices() {
+  const { services } = await api('/api/my/services');
+  $('#no-svc').innerHTML = services.some((s) => s.active)
+    ? ''
+    : '<div class="banner"><b>Tu página aún no recibe reservas.</b> Agrega al menos un servicio activo en la pestaña Servicios.</div>';
+}
+
+// Cada pestaña recibe un "ticket"; si al terminar de cargar ya no es el vigente
+// (el usuario cambió de pestaña o de día), no pinta nada.
+let renderTicket = 0;
+const stale = (ticket) => ticket !== renderTicket;
+
+function renderTab() {
+  const el = $('#tab');
+  const ticket = ++renderTicket;
+  el.onsubmit = el.onclick = el.onchange = null; // cada pestaña pone sus propios manejadores
+  el.innerHTML = '<div class="spinner"></div>';
+  ({ agenda: renderAgenda, servicios: renderServices, horario: renderHours, fotos: renderPhotos, perfil: renderProfile })[state.tab]?.(el, ticket)
+    ?.catch((err) => {
+      if (!stale(ticket)) el.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
+    });
+}
+
+// ---------- Agenda ----------
+
+const WEEK_SHORT = ['Dom', 'Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb'];
+const toMinutes = (t) => {
+  const [h, m] = t.split(':').map(Number);
+  return h * 60 + m;
+};
+const hhmm = (n) => `${String(Math.floor(n / 60)).padStart(2, '0')}:${String(n % 60).padStart(2, '0')}`;
+/** Lunes de la semana de una fecha. */
+const mondayOf = (d) => addDays(d, -((new Date(`${d}T12:00:00Z`).getUTCDay() + 6) % 7));
+/** Minuto actual del día en la zona horaria del negocio. */
+function minutesNow(tz) {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(new Date()).map((x) => [x.type, x.value]),
+  );
+  return Number(p.hour) * 60 + Number(p.minute);
+}
+/** "en 25 min", "en 2 h 10 min". */
+function untilText(min) {
+  if (min <= 0) return 'ahora';
+  if (min < 60) return `en ${min} min`;
+  return `en ${Math.floor(min / 60)} h${min % 60 ? ` ${min % 60} min` : ''}`;
+}
+
+const AG_ICON = {
+  citas: ICON.agenda,
+  done: svg('<circle cx="12" cy="12" r="9"/><path d="m8 12.5 3 3 5-6"/>'),
+  money: svg('<path d="M12 3v18M16.5 7H10a3 3 0 0 0 0 6h4a3 3 0 0 1 0 6H7"/>'),
+  busy: svg('<path d="M12 3a9 9 0 1 0 9 9h-9z"/><path d="M15 3.5A9 9 0 0 1 20.5 9H15z"/>'),
+  clock: ICON.horario,
+  share: svg('<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/>'),
+  moon: svg('<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>'),
+  plus: svg('<path d="M12 5v14M5 12h14"/>'),
+};
+
+function dayPill(d, today) {
+  const wd = new Date(`${d.date}T12:00:00Z`).getUTCDay();
+  const badge = !d.open ? '<span class="ag-count off">cerrado</span>' : d.count ? `<span class="ag-count">${d.count}</span>` : '<span class="ag-count empty">·</span>';
+  return `<button type="button" class="ag-day ${d.date === state.date ? 'on' : ''} ${d.date === today ? 'today' : ''} ${d.open ? '' : 'closed'}" data-date="${d.date}">
+    <small>${WEEK_SHORT[wd]}</small><b>${Number(d.date.slice(8))}</b>${badge}</button>`;
+}
+
+function statCard(icon, id, label, initial, d, sub = '') {
+  return `<div class="stat stat-ico load-in" style="--d:${d}"><span class="stat-icon">${icon}</span><div><b id="${id}">${initial}</b><span>${label}</span>${
+    sub ? `<span class="stat-sub">${sub}</span>` : ''
+  }</div></div>`;
+}
+
+async function renderAgenda(el, ticket) {
+  const b = state.biz;
+  const today = todayIn(b.tz);
+  const [{ appointments }, { days }, { services }] = await Promise.all([
+    api(`/api/my/appointments?date=${state.date}`),
+    api(`/api/my/appointments/summary?from=${mondayOf(state.date)}&days=7`),
+    api('/api/my/services'),
+  ]);
+  if (stale(ticket)) return;
+  state.activeServices = services.filter((s) => s.active);
+
+  const day = days.find((d) => d.date === state.date) ?? {};
+  const live = appointments.filter((a) => a.status !== 'cancelada');
+  const counted = live.filter((a) => a.status !== 'no_asistio');
+  const done = appointments.filter((a) => a.status === 'completada');
+  const expected = counted.reduce((s, a) => s + a.price, 0);
+  const isToday = state.date === today;
+  const nowMin = isToday ? minutesNow(b.tz) : null;
+  // Ocupación: minutos reservados frente a lo que el negocio puede atender ese día.
+  const openMin = day.open ? toMinutes(day.close) - toMinutes(day.open) : 0;
+  const bookedMin = counted.reduce((s, a) => s + toMinutes(a.end) - toMinutes(a.start), 0);
+  const occupancy = openMin ? Math.min(100, Math.round((bookedMin / (openMin * b.capacity)) * 100)) : 0;
+  const next = isToday ? appointments.find((a) => a.status === 'confirmada' && toMinutes(a.start) >= nowMin) : null;
+
+  el.innerHTML = `
+    <div class="ag-top">
+      <div class="ag-week">
+        <button type="button" class="pill-btn ag-arrow" data-week="-7" aria-label="Semana anterior">‹</button>
+        <div class="ag-days">${days.map((d) => dayPill(d, today)).join('')}</div>
+        <button type="button" class="pill-btn ag-arrow" data-week="7" aria-label="Semana siguiente">›</button>
+      </div>
+      <div class="ag-tools">
+        ${isToday ? '' : '<button type="button" class="pill-btn" id="go-today">Hoy</button>'}
+        <input type="date" class="ag-date" id="agenda-date" value="${state.date}" aria-label="Ir a una fecha">
+        <button type="button" class="btn btn-sm" id="add-appt">${AG_ICON.plus} Agregar cita</button>
+      </div>
+    </div>
+
+    <h2 class="ag-title">${isToday ? `Hoy <span>· ${esc(longDate(state.date))}</span>` : esc(titleDate(state.date))}</h2>
+
+    <div class="stats stats4">
+      ${statCard(AG_ICON.citas, 'st-live', 'citas', '0', 0)}
+      ${statCard(AG_ICON.done, 'st-done', 'atendidas', '0', 1)}
+      ${statCard(AG_ICON.money, 'st-money', 'ingreso esperado', esc(money(0, b)), 2, b.usdRate && expected ? `≈ ${esc(bs(expected * b.usdRate))}` : '')}
+      ${statCard(AG_ICON.busy, 'st-busy', day.open ? 'ocupación del día' : 'cerrado este día', '0 %', 3)}
+    </div>
+
+    <div class="ag-grid">
+      <div class="ag-main" id="appts">${timelineHtml(appointments, { isToday, nowMin, next, day, b })}</div>
+      <aside class="ag-side">${sideHtml({ isToday, nowMin, next, day, b })}</aside>
+    </div>`;
+
+  countUp($('#st-live'), live.length);
+  countUp($('#st-done'), done.length);
+  countUp($('#st-money'), expected, (n) => money(Math.round(n), b));
+  countUp($('#st-busy'), occupancy, (n) => `${Math.round(n)} %`);
+  $('.ag-day.on')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+
+  el.onclick = async (e) => {
+    const dayBtn = e.target.closest('.ag-day');
+    if (dayBtn) return goTo(dayBtn.dataset.date);
+    const weekBtn = e.target.closest('[data-week]');
+    if (weekBtn) return goTo(addDays(state.date, Number(weekBtn.dataset.week)));
+    if (e.target.closest('#go-today')) return goTo(today);
+    if (e.target.closest('#add-appt, [data-add]')) return openAddAppointment();
+    const tabBtn = e.target.closest('[data-go-tab]');
+    if (tabBtn) return $(`.ptab[data-tab="${tabBtn.dataset.goTab}"]`)?.click();
+    if (e.target.closest('[data-copy-link]')) return $('#copy-link')?.click();
+
+    const btn = e.target.closest('[data-status]');
+    if (!btn) return;
+    if (btn.dataset.status === 'cancelada' && !confirm('¿Cancelar esta cita? El horario quedará libre.')) return;
+    btn.disabled = true;
+    try {
+      await api(`/api/my/appointments/${btn.dataset.id}`, { method: 'PATCH', body: { status: btn.dataset.status, from: btn.dataset.from } });
+      if (!stale(ticket)) renderTab();
+    } catch (err) {
+      toast(err.message, 'err');
+      btn.disabled = false;
+      if (err.status === 409 && !stale(ticket)) renderTab(); // muestra el estado actual
+    }
+  };
+  el.onchange = (e) => {
+    if (e.target.id === 'agenda-date' && e.target.value) goTo(e.target.value);
+  };
+}
+
+/** Lista del día con una marca de "Ahora" si es hoy, o un estado vacío que ayude. */
+function timelineHtml(appointments, { isToday, nowMin, next, day, b }) {
+  if (!appointments.length) {
+    let icon = AG_ICON.citas;
+    let title = 'Aún no hay citas para este día';
+    let text = 'Cuando un cliente agende desde tu página, aparecerá aquí al instante.';
+    let actions = `<button type="button" class="btn btn-sm" data-add>${AG_ICON.plus} Agregar una cita</button>
+      <button type="button" class="btn btn-ghost btn-sm" data-copy-link>Copiar mi enlace</button>`;
+    if (!day.open) {
+      icon = AG_ICON.moon;
+      title = 'Este día no abres';
+      text = 'Tus clientes no pueden agendar este día. Si quieres abrir, cambia tu horario.';
+      actions = '<button type="button" class="btn btn-ghost btn-sm" data-go-tab="horario">Cambiar horario</button>';
+    } else if (!state.activeServices.length) {
+      title = 'Agrega tus servicios para recibir citas';
+      text = 'Tu página necesita al menos un servicio activo para que los clientes puedan agendar.';
+      actions = '<button type="button" class="btn btn-sm" data-go-tab="servicios">Agregar servicios</button>';
+    }
+    return `<div class="ag-empty reveal zoom"><span class="ag-empty-icon">${icon}</span><h3>${title}</h3><p>${text}</p><div class="actions">${actions}</div></div>`;
+  }
+
+  const rows = [];
+  let nowShown = !isToday;
+  const nowRow = () => `<div class="ag-now"><span>Ahora · ${esc(fmtTime(hhmm(nowMin), b))}</span></div>`;
+  for (const [i, a] of appointments.entries()) {
+    if (!nowShown && toMinutes(a.start) > nowMin) {
+      rows.push(nowRow());
+      nowShown = true;
+    }
+    rows.push(apptCard(a, i, next?.id === a.id));
+  }
+  if (!nowShown && day.open && nowMin < toMinutes(day.close)) rows.push(nowRow());
+  return rows.join('');
+}
+
+/** Columna lateral: próxima cita, horario del día y atajo para compartir. */
+function sideHtml({ isToday, nowMin, next, day, b }) {
+  const link = `${location.origin}/negocio?s=${encodeURIComponent(b.slug)}`;
+  const shareText = `¡Hola! Ya puedes agendar tu cita en ${b.name} desde aquí, sin esperar respuesta: ${link}`;
+  const nextCard = isToday
+    ? `<div class="side-card next-card ${next ? '' : 'quiet'}">
+        <span class="side-label">Próxima cita</span>
+        ${
+          next
+            ? `<div class="next-time">${esc(fmtTime(next.start, b))} <span>${untilText(toMinutes(next.start) - nowMin)}</span></div>
+               <div class="next-who">${esc(next.clientName)}</div>
+               <div class="muted small">${esc(next.serviceName)} · hasta ${esc(fmtTime(next.end, b))}</div>`
+            : '<div class="next-who">No quedan citas por hoy</div><div class="muted small">Buen momento para compartir tu enlace.</div>'
+        }
+      </div>`
+    : '';
+  return `
+    ${nextCard}
+    <div class="side-card">
+      <span class="side-label">${AG_ICON.clock} Horario de este día</span>
+      ${
+        day.open
+          ? `<div class="side-big">${esc(fmtTime(day.open, b))} – ${esc(fmtTime(day.close, b))}</div>
+             <div class="muted small">Atiendes hasta ${b.capacity} ${b.capacity === 1 ? 'cliente' : 'clientes'} a la vez</div>`
+          : '<div class="side-big">Cerrado</div>'
+      }
+      <button type="button" class="link-btn" data-go-tab="horario">Cambiar horario →</button>
+    </div>
+    <div class="side-card share-card">
+      <span class="side-label">${AG_ICON.share} Llena tu agenda</span>
+      <p class="small" style="margin:6px 0 12px">Comparte tu enlace en tu estado de WhatsApp o en la biografía de tu Instagram.</p>
+      <div class="actions">
+        <a class="btn btn-wa btn-sm" target="_blank" rel="noopener" href="${esc(`https://wa.me/?text=${encodeURIComponent(shareText)}`)}">Compartir</a>
+        <button type="button" class="btn btn-ghost btn-sm" data-copy-link>Copiar enlace</button>
+      </div>
+    </div>`;
+}
+
+/** 584141234567 → "0414-1234567" para Venezuela; "+…" para el resto. */
+function prettyPhone(full, b) {
+  if (!full) return '';
+  return b.country === 'VE' && full.startsWith('58') ? localPhone(full, 'VE') : `+${full}`;
+}
+
+function goTo(date) {
+  state.date = date;
+  renderTab();
+}
+
+function apptCard(a, i, isNext = false) {
+  const b = state.biz;
+  const reminder = `¡Hola, ${a.clientName.split(' ')[0]}! Te recordamos tu cita en ${b.name} el ${longDate(a.date)} a las ${fmtTime(a.start, b)} (${a.serviceName}). Si no puedes venir, avísanos por aquí. ¡Te esperamos!`;
+  const act = (status, label, cls = 'btn-ghost') =>
+    `<button class="btn ${cls} btn-sm" data-id="${a.id}" data-from="${a.status}" data-status="${status}">${label}</button>`;
+  const actions =
+    a.status === 'confirmada'
+      ? `${a.clientPhone ? `<a class="btn btn-wa btn-sm" target="_blank" rel="noopener" href="${esc(waLink(a.clientPhone, reminder))}">Recordar</a>` : ''}
+         ${act('completada', 'Atendida')}${act('no_asistio', 'No vino')}${act('cancelada', 'Cancelar', 'btn-danger')}`
+      : act('confirmada', 'Reabrir');
+  return `
+    <div class="appt is-${a.status} ${isNext ? 'is-next' : ''} reveal" style="--i:${Math.min(i, 6)}">
+      <div class="appt-time"><b>${esc(fmtTime(a.start, b))}</b><span>hasta ${esc(fmtTime(a.end, b))}</span></div>
+      <div>
+        <div class="appt-name">${esc(a.clientName)}<span class="badge badge-${a.status}">${STATUS_LABEL[a.status]}</span>${isNext ? '<span class="badge badge-next">Siguiente</span>' : ''}</div>
+        <div class="appt-meta">
+          <span>${esc(a.serviceName)}</span>
+          <span class="appt-price">${priceHtml(a.price, b)}</span>
+          <span>${a.clientPhone ? esc(prettyPhone(a.clientPhone, b)) : 'sin celular'}</span>
+        </div>
+        ${a.note ? `<div class="small appt-note">📝 ${esc(a.note)}</div>` : ''}
+      </div>
+      <div class="appt-actions">${actions}</div>
+    </div>`;
+}
+
+// ---------- Agregar cita desde el panel ----------
+
+function openAddAppointment() {
+  const b = state.biz;
+  const services = state.activeServices ?? [];
+  if (!services.length) return toast('Primero agrega un servicio en la pestaña Servicios.', 'err');
+  const today = todayIn(b.tz);
+  const modal = document.createElement('div');
+  modal.className = 'modal';
+  modal.innerHTML = `
+    <form class="card modal-card" novalidate role="dialog" aria-modal="true" aria-labelledby="add-title">
+      <h3 id="add-title" style="margin:0">Agregar cita</h3>
+      <p class="muted small" style="margin:4px 0 16px">Para clientes que te escriben, te llaman o llegan sin cita.</p>
+      <div id="add-error"></div>
+      <div class="field-row">
+        <div class="field"><label for="m-svc">Servicio</label>
+          <select id="m-svc" name="serviceId">${services.map((s) => `<option value="${s.id}">${esc(s.name)} · ${esc(duration(s.duration))} · ${esc(money(s.price, b))}</option>`).join('')}</select></div>
+        <div class="field"><label for="m-date">Día</label><input id="m-date" type="date" name="date" value="${state.date < today ? today : state.date}" min="${today}"></div>
+      </div>
+      <div class="field"><label>Hora</label><div class="slots" id="m-slots"></div></div>
+      <div class="field-row">
+        <div class="field"><label for="m-name">Nombre del cliente</label><input id="m-name" name="name" autocomplete="off" required></div>
+        <div class="field"><label for="m-phone">Celular <span class="muted">(opcional)</span></label><input id="m-phone" name="phone" type="tel" placeholder="${b.country === 'VE' ? '0414-1234567' : ''}" autocomplete="off"></div>
+      </div>
+      <div class="field"><label for="m-note">Nota <span class="muted">(opcional)</span></label><input id="m-note" name="note" maxlength="300"></div>
+      <div class="actions" style="justify-content:flex-end">
+        <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+        <button type="submit" class="btn">Guardar cita</button>
+      </div>
+    </form>`;
+  document.body.append(modal);
+  document.body.style.overflow = 'hidden';
+  const form = modal.querySelector('form');
+  let time = null;
+
+  const close = () => {
+    modal.remove();
+    document.body.style.overflow = '';
+    document.removeEventListener('keydown', onKey);
+  };
+  const onKey = (e) => e.key === 'Escape' && close();
+  document.addEventListener('keydown', onKey);
+  modal.addEventListener('click', (e) => {
+    if (e.target === modal || e.target.closest('[data-close]')) close();
+    const slot = e.target.closest('.slot');
+    if (slot) {
+      time = slot.dataset.time;
+      for (const s of modal.querySelectorAll('.slot')) s.classList.toggle('on', s === slot);
+    }
+  });
+
+  let req = 0;
+  async function loadSlots() {
+    const mine = ++req;
+    time = null;
+    const box = modal.querySelector('#m-slots');
+    box.innerHTML = '<div class="skel" style="height:40px"></div>'.repeat(4);
+    try {
+      const { slots } = await api(`/api/my/slots?service=${form.serviceId.value}&date=${form.date.value}`);
+      if (mine !== req) return;
+      box.innerHTML = slots.length
+        ? slots.map((t) => `<button type="button" class="slot" data-time="${t}">${esc(fmtTime(t, b))}</button>`).join('')
+        : '<p class="muted small" style="grid-column:1/-1;margin:0">No quedan horas libres ese día para este servicio.</p>';
+    } catch (err) {
+      if (mine === req) box.innerHTML = `<p class="muted small" style="grid-column:1/-1;margin:0">${esc(err.message)}</p>`;
+    }
+  }
+  form.serviceId.onchange = loadSlots;
+  form.date.onchange = loadSlots;
+  loadSlots();
+  form.name.focus();
+
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const showErr = (m) => (modal.querySelector('#add-error').innerHTML = `<div class="error-msg">${esc(m)}</div>`);
+    if (!time) return showErr('Elige una hora.');
+    if (form.name.value.trim().length < 2) return showErr('Escribe el nombre del cliente.');
+    const btn = form.querySelector('[type=submit]');
+    btn.disabled = true;
+    try {
+      await api('/api/my/appointments', {
+        method: 'POST',
+        body: { serviceId: Number(form.serviceId.value), date: form.date.value, time, name: form.name.value, phone: form.phone.value, note: form.note.value },
+      });
+      toast('Cita guardada');
+      state.date = form.date.value;
+      close();
+      renderTab();
+    } catch (err) {
+      btn.disabled = false;
+      showErr(err.message);
+      if (err.status === 409) loadSlots();
+    }
+  };
+}
+
+// ---------- Servicios ----------
+
+const DURATIONS = [10, 15, 20, 30, 40, 45, 50, 60, 75, 90, 105, 120, 150, 180, 240];
+
+function durationSelect(value) {
+  const list = DURATIONS.includes(value) ? DURATIONS : [...DURATIONS, value].sort((a, b) => a - b);
+  return `<select name="duration" aria-label="Duración">${list.map((d) => `<option value="${d}" ${d === value ? 'selected' : ''}>${duration(d)}</option>`).join('')}</select>`;
+}
+
+function serviceRow(s) {
+  return `
+    <form class="svc-row" data-id="${s.id ?? ''}">
+      <input name="name" value="${esc(s.name ?? '')}" placeholder="Nombre del servicio" aria-label="Nombre del servicio" required>
+      ${durationSelect(s.duration ?? 30)}
+      <input name="price" type="number" min="0" step="any" value="${esc(s.price ?? '')}" placeholder="${state.biz.currency === 'USD' ? 'Precio en $' : `Precio (${esc(state.biz.currency)})`}" aria-label="Precio">
+      ${s.id ? `<label class="check"><input type="checkbox" name="active" ${s.active ? 'checked' : ''}> Activo</label>` : '<span></span>'}
+      <div class="actions">
+        <button class="btn btn-sm" type="submit">${s.id ? 'Guardar' : 'Agregar'}</button>
+        ${s.id ? '<button class="btn btn-danger btn-sm" type="button" data-del>Eliminar</button>' : ''}
+      </div>
+    </form>`;
+}
+
+async function renderServices(el, ticket) {
+  const { services } = await api('/api/my/services');
+  if (stale(ticket)) return;
+  el.innerHTML = `
+    <p class="muted">Lo que tus clientes pueden reservar. La duración define cuánto tiempo se bloquea en tu agenda.</p>
+    <div id="svc-rows">${services.map(serviceRow).join('')}</div>
+    <h3 style="margin-top:24px">Nuevo servicio</h3>
+    ${serviceRow({})}`;
+
+  el.onsubmit = async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    const id = form.dataset.id;
+    const body = {
+      name: form.name.value,
+      duration: Number(form.duration.value),
+      price: form.price.value === '' ? NaN : Number(form.price.value),
+      active: id ? form.active.checked : true,
+    };
+    if (Number.isNaN(body.price)) return toast('Escribe el precio', 'err');
+    try {
+      await api(id ? `/api/my/services/${id}` : '/api/my/services', { method: id ? 'PUT' : 'POST', body });
+      toast(id ? 'Servicio guardado' : 'Servicio agregado');
+      if (!stale(ticket)) renderTab();
+      checkServices();
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  };
+  el.onclick = async (e) => {
+    if (!e.target.matches('[data-del]')) return;
+    const form = e.target.closest('form');
+    if (!confirm(`¿Eliminar "${form.name.value}"? Las citas ya reservadas se mantienen.`)) return;
+    try {
+      await api(`/api/my/services/${form.dataset.id}`, { method: 'DELETE' });
+      toast('Servicio eliminado');
+      if (!stale(ticket)) renderTab();
+      checkServices();
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  };
+}
+
+// ---------- Horario ----------
+
+async function renderHours(el, ticket) {
+  const { hours } = await api('/api/my/hours');
+  if (stale(ticket)) return;
+  const byDay = Object.fromEntries(hours.map((h) => [h.weekday, h]));
+  const order = [1, 2, 3, 4, 5, 6, 0];
+  el.innerHTML = `
+    <form id="hours-form" class="card form-card">
+      <p class="muted" style="margin-top:0">Tus clientes solo podrán reservar dentro de este horario.</p>
+      ${order
+        .map((wd) => {
+          const h = byDay[wd];
+          return `
+        <div class="hours-row" data-wd="${wd}">
+          <b>${WEEKDAYS[wd]}</b>
+          <label class="check"><input type="checkbox" name="open-${wd}" ${h ? 'checked' : ''}> Abierto</label>
+          <input type="time" name="from-${wd}" value="${h?.open ?? '09:00'}" aria-label="Abre" ${h ? '' : 'disabled'}>
+          <input type="time" name="to-${wd}" value="${h?.close ?? '19:00'}" aria-label="Cierra" ${h ? '' : 'disabled'}>
+        </div>`;
+        })
+        .join('')}
+      <div style="margin-top:18px"><button class="btn" type="submit">Guardar horario</button></div>
+    </form>`;
+
+  const form = $('#hours-form');
+  form.onchange = (e) => {
+    const m = e.target.name?.match(/^open-(\d)$/);
+    if (m) for (const k of ['from', 'to']) form[`${k}-${m[1]}`].disabled = !e.target.checked;
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const days = order
+      .filter((wd) => form[`open-${wd}`].checked)
+      .map((wd) => ({ weekday: wd, open: form[`from-${wd}`].value, close: form[`to-${wd}`].value }));
+    try {
+      await api('/api/my/hours', { method: 'PUT', body: { days } });
+      toast('Horario guardado');
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  };
+}
+
+// ---------- Fotos ----------
+
+const PHOTO_SIZES = {
+  avatar: { maxSide: 512, square: true },
+  banner: { maxSide: 1800 },
+  gallery: { maxSide: 1600 },
+};
+
+function galleryItem(g, i, all) {
+  return `
+    <div class="gal-item" data-id="${g.id}">
+      <img src="${esc(g.url)}" alt="${esc(g.caption)}" loading="lazy" decoding="async">
+      <div class="gal-tools">
+        <button type="button" class="icon-btn" data-move="-1" ${i === 0 ? 'disabled' : ''} aria-label="Mover antes">‹</button>
+        <button type="button" class="icon-btn" data-move="1" ${i === all.length - 1 ? 'disabled' : ''} aria-label="Mover después">›</button>
+        <button type="button" class="icon-btn danger" data-del aria-label="Borrar foto">✕</button>
+      </div>
+      <input class="gal-caption" data-caption value="${esc(g.caption)}" placeholder="Descripción (opcional)" maxlength="140" aria-label="Descripción de la foto">
+    </div>`;
+}
+
+async function renderPhotos(el, ticket) {
+  const b = state.biz;
+  if (!state.config.photos) {
+    el.innerHTML = '<div class="empty">Las fotos todavía no están activadas en este sitio.</div>';
+    return;
+  }
+  const { gallery } = await api('/api/my/gallery');
+  if (stale(ticket)) return;
+  const max = state.config.maxGallery;
+
+  el.innerHTML = `
+    <div class="card form-card photo-card">
+      <h3>Portada y foto de perfil</h3>
+      <p class="muted small" style="margin-top:0">Así te verán tus clientes en el buscador y en tu página.</p>
+      ${coverHtml(b, 'cover-preview', avatarHtml(b, 'avatar-preview'))}
+      <div class="actions" style="margin-top:44px">
+        <label class="btn btn-sm">Cambiar portada<input type="file" accept="image/jpeg,image/png,image/webp,image/heic" hidden data-up="banner"></label>
+        ${b.bannerUrl ? '<button type="button" class="btn btn-ghost btn-sm" data-rm="banner">Quitar portada</button>' : ''}
+        <label class="btn btn-ghost btn-sm">Cambiar foto de perfil<input type="file" accept="image/jpeg,image/png,image/webp,image/heic" hidden data-up="avatar"></label>
+        ${b.avatarUrl ? '<button type="button" class="btn btn-ghost btn-sm" data-rm="avatar">Quitar foto de perfil</button>' : ''}
+      </div>
+      <p class="hint">Portada: una foto horizontal de tu local o tu trabajo. Perfil: tu logo o una foto cuadrada.</p>
+    </div>
+
+    <div class="card form-card photo-card" style="margin-top:20px">
+      <div class="row-between">
+        <div>
+          <h3 style="margin:0">Trabajos realizados</h3>
+          <p class="muted small" style="margin:4px 0 0">Tus mejores cortes, uñas, peinados… ${gallery.length}/${max} fotos.</p>
+        </div>
+        ${
+          gallery.length < max
+            ? `<label class="btn btn-sm">Agregar fotos<input type="file" accept="image/jpeg,image/png,image/webp,image/heic" multiple hidden data-up="gallery"></label>`
+            : ''
+        }
+      </div>
+      <div class="gallery-admin">
+        ${gallery.length ? gallery.map(galleryItem).join('') : '<div class="empty" style="grid-column:1/-1">Aún no hay fotos. Las páginas con fotos de trabajos reciben muchas más citas.</div>'}
+      </div>
+    </div>`;
+
+  el.onchange = async (e) => {
+    const input = e.target;
+    // Descripción de una foto de la galería
+    if (input.matches('[data-caption]')) {
+      const id = input.closest('.gal-item').dataset.id;
+      try {
+        await api(`/api/my/gallery/${id}`, { method: 'PATCH', body: { caption: input.value } });
+        toast('Descripción guardada');
+      } catch (err) {
+        toast(err.message, 'err');
+      }
+      return;
+    }
+    // Subida de fotos
+    const kind = input.dataset.up;
+    if (!kind || !input.files.length) return;
+    const files = [...input.files].slice(0, kind === 'gallery' ? max - gallery.length : 1);
+    input.value = '';
+    let done = 0;
+    for (const file of files) {
+      toast(files.length > 1 ? `Subiendo ${done + 1} de ${files.length}…` : 'Subiendo foto…');
+      try {
+        const data = await uploadImage(kind, await compressImage(file, PHOTO_SIZES[kind]));
+        state.biz = data.business;
+        done++;
+      } catch (err) {
+        toast(err.message, 'err');
+        break;
+      }
+    }
+    if (done) {
+      toast(done > 1 ? `${done} fotos subidas` : 'Foto subida');
+      renderShell(); // actualiza también el avatar de la cabecera
+    }
+  };
+
+  el.onclick = async (e) => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    try {
+      if (btn.dataset.rm) {
+        if (!confirm(btn.dataset.rm === 'avatar' ? '¿Quitar la foto de perfil?' : '¿Quitar la portada?')) return;
+        state.biz = (await api(`/api/my/images/${btn.dataset.rm}`, { method: 'DELETE' })).business;
+        renderShell();
+        return;
+      }
+      const item = btn.closest('.gal-item');
+      if (!item) return;
+      if (btn.matches('[data-del]')) {
+        if (!confirm('¿Borrar esta foto de la galería?')) return;
+        await api(`/api/my/gallery/${item.dataset.id}`, { method: 'DELETE' });
+        toast('Foto borrada');
+        renderTab();
+      } else if (btn.dataset.move) {
+        const ids = $$('.gal-item', el).map((n) => Number(n.dataset.id));
+        const from = ids.indexOf(Number(item.dataset.id));
+        const to = from + Number(btn.dataset.move);
+        if (to < 0 || to >= ids.length) return;
+        [ids[from], ids[to]] = [ids[to], ids[from]];
+        await api('/api/my/gallery/order', { method: 'PUT', body: { ids } });
+        renderTab();
+      }
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  };
+}
+
+// ---------- Perfil ----------
+
+async function renderProfile(el) {
+  el.innerHTML = `
+    <div class="card form-card">${businessForm(state.biz)}</div>
+    <div class="card form-card" style="margin-top:20px">
+      <h3>Cambiar contraseña</h3>
+      <p class="muted small" style="margin-top:0">Al cambiarla se cierra la sesión en tus otros dispositivos.</p>
+      <form id="pass-form" novalidate>
+        <div id="pass-error"></div>
+        <div class="field-row">
+          <div class="field"><label for="p-cur">Contraseña actual</label><input id="p-cur" name="current" type="password" autocomplete="current-password" required></div>
+          <div class="field"><label for="p-new">Contraseña nueva</label><input id="p-new" name="next" type="password" autocomplete="new-password" minlength="8" required>
+            <div class="hint">Mínimo 8 caracteres. Una frase corta es fácil de recordar y difícil de adivinar.</div></div>
+        </div>
+        <button class="btn btn-ghost" type="submit">Cambiar contraseña</button>
+      </form>
+    </div>`;
+  bindBusinessForm(false);
+  $('#pass-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    e.stopPropagation(); // que no lo reciba el manejador general de la pestaña
+    const form = e.target;
+    const btn = form.querySelector('button');
+    btn.disabled = true;
+    try {
+      await api('/api/auth/password', { method: 'PUT', body: { current: form.current.value, next: form.next.value } });
+      form.reset();
+      $('#pass-error').innerHTML = '';
+      toast('Contraseña cambiada. Se cerró la sesión en tus otros dispositivos.');
+    } catch (err) {
+      $('#pass-error').innerHTML = `<div class="error-msg">${esc(err.message)}</div>`;
+    } finally {
+      btn.disabled = false;
+    }
+  });
+}
+
+init().catch((err) => {
+  app.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
+});

@@ -1,0 +1,1090 @@
+import express from 'express';
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import {
+  db, COUNTRIES, CATEGORIES, DEFAULT_COUNTRY, PAYMENT_METHODS, CITIES, VE_MOBILE, paymentOptions,
+  hashPassword, verifyPassword, DUMMY_HASH, createBusiness, refreshSearch, newCode, norm,
+} from './lib/db.js';
+import { toMin, fromMin, isHHMM, isDate, weekday, addDays, daysBetween, peakLoad, nowParts } from './lib/time.js';
+import { sendEmail, resetEmail, emailEnabled, isProduction } from './lib/mail.js';
+import { saveImage, deleteImage, sniffImage, storageEnabled, uploadsDir } from './lib/storage.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PORT = Number(process.env.PORT) || 3000;
+const SESSION_MS = 30 * 24 * 60 * 60 * 1000;
+const LEAD_MIN = 30; // antelación mínima para reservar
+const STEP_MIN = 15; // cada cuántos minutos se ofrece un horario
+const MAX_DAYS_AHEAD = 30;
+const MAX_ACTIVE_PER_PHONE = 3;
+const STATUSES = ['confirmada', 'completada', 'cancelada', 'no_asistio'];
+const RESET_MINUTES = 30; // validez del enlace para restablecer la contraseña
+
+// Dirección pública con la que se arman los enlaces de los correos. Nunca se toma de la cabecera Host
+// de la petición: un atacante podría hacer que el enlace apuntara a su web y robar el token.
+const APP_URL = (
+  process.env.APP_URL ||
+  (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : `http://localhost:${PORT}`)
+).replace(/\/$/, '');
+
+const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1); // en Vercel la petición llega a través de su proxy
+
+// Cabeceras de seguridad. En Vercel las páginas estáticas las reciben desde vercel.json;
+// aquí cubrimos la API y el servidor local.
+export const SECURITY_HEADERS = {
+  'Content-Security-Policy':
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
+    "img-src 'self' data: blob: https://*.public.blob.vercel-storage.com; connect-src 'self'; " +
+    "font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
+  'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
+  'Referrer-Policy': 'strict-origin-when-cross-origin',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=(), payment=()',
+};
+app.use((req, res, next) => {
+  res.set(SECURITY_HEADERS);
+  next();
+});
+
+app.use(express.json({ limit: '50kb' }));
+// En local servimos /public; en Vercel lo sirve su CDN directamente.
+app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
+// Fotos subidas en local (en Vercel se sirven desde Vercel Blob). Nombres únicos: caché larga.
+app.use('/uploads', express.static(uploadsDir, { maxAge: '365d', immutable: true, fallthrough: false }));
+
+// Protección CSRF básica: las escrituras a la API deben ser JSON
+// (un formulario de otro sitio no puede enviar JSON sin permiso CORS).
+app.use('/api', (req, res, next) => {
+  // Las fotos llegan como imagen; un formulario de otro sitio tampoco puede enviar ese tipo sin permiso CORS.
+  const isUpload = req.method === 'POST' && req.path === '/my/images' && req.is(['image/webp', 'image/jpeg', 'image/png']);
+  if (req.method !== 'GET' && !req.is('application/json') && !isUpload) {
+    return res.status(415).json({ error: 'Formato no soportado' });
+  }
+  // Segunda barrera: si el navegador dice de qué sitio viene la petición, tiene que ser este.
+  const origin = req.headers.origin;
+  if (req.method !== 'GET' && origin) {
+    let originHost = '';
+    try {
+      originHost = new URL(origin).host;
+    } catch {}
+    const host = req.headers['x-forwarded-host'] || req.headers.host;
+    if (originHost !== host) return res.status(403).json({ error: 'Petición no permitida' });
+  }
+  next();
+});
+
+// Todas las rutas de la API usan la base de datos: la dejamos lista y accesible como req.q / req.tx.
+app.use('/api', async (req, res, next) => {
+  try {
+    const conn = await db();
+    req.q = conn.query;
+    req.tx = conn.tx;
+    next();
+  } catch (err) {
+    console.error('No se pudo conectar a la base de datos:', err);
+    res.status(503).json({ error: 'El servicio no está disponible ahora mismo. Intenta en un momento.' });
+  }
+});
+
+// Que las respuestas de la API nunca se guarden en caché (contienen datos que cambian).
+app.use('/api', (req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  next();
+});
+
+// ---------- Utilidades ----------
+
+class HttpError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+const fail = (status, message) => {
+  throw new HttpError(status, message);
+};
+
+const one = async (q, sql, params) => (await q(sql, params))[0];
+
+/** IP del visitante. En Vercel, x-real-ip la pone su propio proxy (el visitante no puede falsificarla);
+ *  fuera de Vercel no nos fiamos de cabeceras y usamos la conexión directa. */
+function clientIp(req) {
+  const fromVercel = process.env.VERCEL ? req.headers['x-real-ip'] : null;
+  return String(fromVercel || req.socket.remoteAddress || 'desconocida');
+}
+
+/** Guardamos solo un resumen de la IP o del correo, nunca el dato tal cual. */
+const fingerprint = (s) => crypto.createHash('sha256').update(String(s).toLowerCase()).digest('hex').slice(0, 24);
+
+/**
+ * Límite de intentos con ventana fija, compartido por todas las instancias (vive en Postgres).
+ * Cuenta el intento y responde 429 si se pasa de "max" dentro de la ventana.
+ */
+async function limit(req, kind, who, max, windowMs, message) {
+  const windowStart = Math.floor(Date.now() / windowMs) * windowMs;
+  const hits = await bump(req.q, kind, who, windowMs);
+  if (hits > max) tooMany(windowStart, windowMs, message);
+}
+
+/** Suma un intento y devuelve cuántos van en la ventana actual. */
+async function bump(q, kind, who, windowMs) {
+  const windowStart = Math.floor(Date.now() / windowMs) * windowMs;
+  const [{ hits }] = await q(
+    `INSERT INTO rate_limits (key, window_start, hits) VALUES ($1, $2, 1)
+     ON CONFLICT (key, window_start) DO UPDATE SET hits = rate_limits.hits + 1
+     RETURNING hits`,
+    [`${kind}:${fingerprint(who)}`, windowStart],
+  );
+  return hits;
+}
+
+/** Cuántos intentos van en la ventana actual, sin sumar uno. */
+async function peek(q, kind, who, windowMs) {
+  const windowStart = Math.floor(Date.now() / windowMs) * windowMs;
+  const row = await one(q, 'SELECT hits FROM rate_limits WHERE key = $1 AND window_start = $2', [`${kind}:${fingerprint(who)}`, windowStart]);
+  return row?.hits ?? 0;
+}
+
+function tooMany(windowStart, windowMs, message) {
+  const wait = Math.max(1, Math.ceil((windowStart + windowMs - Date.now()) / 60000));
+  fail(429, message ?? `Demasiados intentos. Espera ${wait} minuto${wait === 1 ? '' : 's'} y vuelve a intentarlo.`);
+}
+
+const MIN = 60 * 1000;
+// Los límites por IP son generosos: en Venezuela muchos usuarios de datos móviles comparten IP (CGNAT).
+// El freno fuerte va por cuenta (contraseñas) y por celular (máx. 3 citas activas por negocio).
+const LIMITS = {
+  loginIp: [60, 15 * MIN], // intentos de entrar desde una misma IP
+  // Solo cuentan los fallos. Por cuenta + IP el límite es estricto (frena a quien prueba contraseñas);
+  // por cuenta sola es más alto, así un atacante desde otra IP no deja al dueño sin poder entrar.
+  loginFailEmailIp: [8, 15 * MIN],
+  loginFailEmail: [40, 15 * MIN],
+  register: [10, 60 * MIN],
+  booking: [60, 60 * MIN], // citas nuevas desde una misma IP
+  lookup: [150, 15 * MIN], // consultas/cancelaciones de citas por código (frena a quien adivina códigos)
+  password: [10, 60 * MIN],
+  forgotIp: [10, 60 * MIN], // pedir enlaces de recuperación desde una misma IP
+  forgotEmail: [3, 60 * MIN], // enlaces a un mismo correo (que nadie llene el buzón de otro)
+  resetIp: [20, 15 * MIN],
+  uploads: [60, 60 * MIN], // fotos subidas por un mismo negocio
+};
+
+/** Id numérico válido para Postgres (int4) o 0, que nunca existe. */
+const toId = (v) => {
+  const n = Number(v);
+  return Number.isInteger(n) && n > 0 && n <= 2_147_483_647 ? n : 0;
+};
+
+/** Bloquea el negocio hasta el final de la transacción y devuelve su fila actual.
+ *  Todo lo que cambia reservas, servicios, horario o capacidad pasa por aquí, así nunca
+ *  se decide con datos de antes de que otra instancia los cambiara. */
+const lockBiz = async (q, id) =>
+  (await one(q, 'SELECT * FROM businesses WHERE id = $1 FOR UPDATE', [id])) ?? fail(404, 'No encontramos este negocio');
+
+function text(v, { field, min = 0, max = 200 }) {
+  const s = typeof v === 'string' ? v.trim() : '';
+  if (s.length < min) fail(400, min > 1 ? `${field}: escribe al menos ${min} caracteres` : `${field} es obligatorio`);
+  if (s.length > max) fail(400, `${field}: máximo ${max} caracteres`);
+  return s;
+}
+
+function int(v, { field, min, max }) {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < min || n > max) fail(400, `${field} no es válido`);
+  return n;
+}
+
+/** Convierte un teléfono escrito a mano ("0414-123 4567", "+58 414…") en formato internacional solo con dígitos. */
+function normPhone(raw, country) {
+  const { prefix } = COUNTRIES[country];
+  const s = String(raw ?? '').trim();
+  let digits = s.replace(/\D/g, '');
+  const international = s.startsWith('+') || s.startsWith('00');
+  if (s.startsWith('00')) digits = digits.slice(2);
+  if (!international) {
+    digits = digits.replace(/^0+/, '');
+    if (digits.length <= 10) digits = prefix + digits;
+  }
+  // En Venezuela, WhatsApp va en un celular: exigimos una operadora real.
+  // Un número extranjero escrito con "+" (p. ej. un familiar fuera del país) se acepta.
+  if (country === 'VE' && digits.startsWith('58') && !VE_MOBILE.test(digits)) {
+    fail(400, 'Escribe un celular venezolano válido, por ejemplo 0414-1234567');
+  }
+  if (digits.length < 8 || digits.length > 15) fail(400, 'El número de WhatsApp no es válido');
+  return digits;
+}
+
+const hashToken = (t) => crypto.createHash('sha256').update(t).digest('hex');
+
+function readCookie(req, name) {
+  for (const part of (req.headers.cookie || '').split(';')) {
+    const [k, ...v] = part.trim().split('=');
+    if (k === name) {
+      try {
+        return decodeURIComponent(v.join('='));
+      } catch {
+        return null;
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Crea una sesión. Con "passHash", solo si la contraseña del usuario sigue siendo esa:
+ * si alguien la cambió entre la comprobación y este momento, no se crea (evita sesiones con la clave vieja).
+ */
+async function startSession(req, res, userId, passHash, q = req.q) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  const rows = await q(
+    `INSERT INTO sessions (token, user_id, expires_at)
+     SELECT $1, id, $3 FROM users WHERE id = $2 AND ($4::text IS NULL OR pass = $4)
+     RETURNING token`,
+    [hashToken(token), userId, Date.now() + SESSION_MS, passHash ?? null],
+  );
+  if (!rows.length) fail(401, 'Tu contraseña acaba de cambiar. Vuelve a intentarlo.');
+  res.cookie('sid', token, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: process.env.NODE_ENV === 'production',
+    maxAge: SESSION_MS,
+    path: '/',
+  });
+}
+
+async function currentUser(req) {
+  const token = readCookie(req, 'sid');
+  if (!token) return null;
+  return (
+    (await one(
+      req.q,
+      `SELECT u.id, u.name, u.email FROM sessions s JOIN users u ON u.id = s.user_id
+       WHERE s.token = $1 AND s.expires_at > $2`,
+      [hashToken(token), Date.now()],
+    )) ?? null
+  );
+}
+
+async function requireUser(req, res, next) {
+  req.user = await currentUser(req);
+  if (!req.user) return res.status(401).json({ error: 'Inicia sesión para continuar' });
+  next();
+}
+
+async function requireBusiness(req, res, next) {
+  req.user = await currentUser(req);
+  if (!req.user) return res.status(401).json({ error: 'Inicia sesión para continuar' });
+  req.biz = await one(req.q, 'SELECT * FROM businesses WHERE owner_id = $1', [req.user.id]);
+  if (!req.biz) return res.status(404).json({ error: 'Primero crea la página de tu negocio' });
+  next();
+}
+
+function publicBusiness(b) {
+  const c = COUNTRIES[b.country];
+  return {
+    slug: b.slug,
+    name: b.name,
+    category: b.category,
+    categoryLabel: CATEGORIES[b.category] ?? b.category,
+    country: b.country,
+    countryName: c.name,
+    currency: c.currency,
+    locale: c.locale,
+    prefix: c.prefix,
+    tz: c.tz,
+    city: b.city,
+    address: b.address,
+    whatsapp: b.whatsapp,
+    description: b.description,
+    capacity: b.capacity,
+    clock12: !!c.clock12,
+    bolivares: !!c.bolivares,
+    paymentMethods: (b.payment_methods || '')
+      .split(',')
+      .filter((k) => Object.hasOwn(paymentOptions(b.country), k))
+      .map((k) => ({ key: k, label: paymentOptions(b.country)[k] })),
+    paymentNotes: b.payment_notes || '',
+    usdRate: c.bolivares && b.usd_rate > 0 ? b.usd_rate : null,
+    usdRateAt: c.bolivares && b.usd_rate > 0 ? b.usd_rate_at : null,
+    avatarUrl: b.avatar_url || null,
+    bannerUrl: b.banner_url || null,
+  };
+}
+
+const publicPhoto = (g) => ({ id: g.id, url: g.url, width: g.width, height: g.height, caption: g.caption });
+
+const publicService = (s) => ({ id: s.id, name: s.name, duration: s.duration_min, price: s.price, active: !!s.active });
+
+async function getBusinessBySlug(q, slug) {
+  return (await one(q, 'SELECT * FROM businesses WHERE slug = $1', [String(slug)])) ?? fail(404, 'No encontramos este negocio');
+}
+
+async function getActiveService(q, bizId, serviceId) {
+  const id = toId(serviceId);
+  if (!id) fail(404, 'Ese servicio no está disponible');
+  return (
+    (await one(q, 'SELECT * FROM services WHERE id = $1 AND business_id = $2 AND active = 1 AND deleted = 0', [id, bizId])) ??
+    fail(404, 'Ese servicio no está disponible')
+  );
+}
+
+const busyOn = (q, bizId, date, excludeId = 0) =>
+  q("SELECT start_min, end_min FROM appointments WHERE business_id = $1 AND date = $2 AND status != 'cancelada' AND id != $3", [
+    bizId, date, excludeId,
+  ]);
+
+const OWNER_MAX_DAYS = 180; // el negocio puede anotar citas más adelante que los clientes
+const OWNER_PAST_MIN = 30; // y una que empezó hace poco (alguien que llegó sin cita)
+
+/**
+ * Horarios libres de un día para un servicio, respetando horario, citas y capacidad.
+ * owner: reglas del panel del negocio (sin antelación mínima y con más días por delante).
+ */
+async function freeSlots(q, biz, duration, date, hoursByDay, { owner = false } = {}) {
+  const now = nowParts(COUNTRIES[biz.country].tz);
+  const offset = daysBetween(now.date, date);
+  if (offset < 0 || offset > (owner ? OWNER_MAX_DAYS : MAX_DAYS_AHEAD)) return [];
+  const h = hoursByDay
+    ? hoursByDay.get(weekday(date))
+    : await one(q, 'SELECT open, close FROM hours WHERE business_id = $1 AND weekday = $2', [biz.id, weekday(date)]);
+  if (!h) return [];
+
+  const busy = await busyOn(q, biz.id, date);
+  const earliest = (owner ? now.minutes - OWNER_PAST_MIN : now.minutes + LEAD_MIN) - offset * 1440;
+  return slotsFor(biz, duration, h, busy, earliest);
+}
+
+/** Cálculo puro de horarios libres (sin consultas). earliest: minuto mínimo del día, ya con la antelación. */
+function slotsFor(biz, duration, h, busy, earliest) {
+  const open = toMin(h.open);
+  const close = toMin(h.close);
+  const out = [];
+  for (let t = open; t + duration <= close; t += STEP_MIN) {
+    if (t < earliest) continue;
+    if (peakLoad(busy, t, t + duration) < biz.capacity) out.push(fromMin(t));
+  }
+  return out;
+}
+
+function appointmentView(a, biz) {
+  const now = nowParts(COUNTRIES[biz.country].tz);
+  const upcoming = a.date > now.date || (a.date === now.date && a.start_min > now.minutes);
+  return {
+    code: a.code,
+    status: a.status,
+    date: a.date,
+    start: fromMin(a.start_min),
+    end: fromMin(a.end_min),
+    serviceName: a.service_name,
+    price: a.price,
+    clientName: a.client_name,
+    note: a.note,
+    canCancel: a.status === 'confirmada' && upcoming,
+    business: publicBusiness(biz),
+  };
+}
+
+// ---------- Rutas públicas ----------
+
+app.get('/api/config', (req, res) => {
+  res.json({
+    countries: COUNTRIES,
+    categories: CATEGORIES,
+    defaultCountry: DEFAULT_COUNTRY,
+    paymentMethods: PAYMENT_METHODS,
+    cities: CITIES,
+    passwordReset: emailEnabled || !isProduction, // en producción solo si hay servicio de correo
+    photos: storageEnabled,
+    maxGallery: MAX_GALLERY,
+  });
+});
+
+app.get('/api/businesses', async (req, res) => {
+  const q = norm(String(req.query.q ?? '').trim().slice(0, 60));
+  const city = norm(String(req.query.city ?? '').trim().slice(0, 60));
+  const category = String(req.query.category ?? '');
+  const like = (s) => `%${s.replace(/[\\%_]/g, '')}%`;
+
+  const rows = await req.q(
+    `SELECT b.*,
+       (SELECT MIN(price) FROM services s WHERE s.business_id = b.id AND s.active = 1 AND s.deleted = 0) AS min_price
+     FROM businesses b
+     WHERE EXISTS (SELECT 1 FROM services s WHERE s.business_id = b.id AND s.active = 1 AND s.deleted = 0)
+       AND ($1 = '' OR b.search_doc LIKE $2)
+       AND ($3 = '' OR b.city_norm LIKE $4)
+       AND ($5 = '' OR b.category = $5)
+     ORDER BY b.created_at DESC
+     LIMIT 60`,
+    [q, like(q), city, like(city), category],
+  );
+
+  res.json({ businesses: rows.map((b) => ({ ...publicBusiness(b), minPrice: b.min_price })) });
+});
+
+app.get('/api/businesses/:slug', async (req, res) => {
+  const b = await getBusinessBySlug(req.q, req.params.slug);
+  const [services, hours, gallery] = await Promise.all([
+    req.q('SELECT * FROM services WHERE business_id = $1 AND active = 1 AND deleted = 0 ORDER BY price', [b.id]),
+    req.q('SELECT weekday, open, close FROM hours WHERE business_id = $1 ORDER BY weekday', [b.id]),
+    req.q('SELECT * FROM gallery WHERE business_id = $1 ORDER BY position, id', [b.id]),
+  ]);
+  res.json({ business: publicBusiness(b), services: services.map(publicService), hours, gallery: gallery.map(publicPhoto) });
+});
+
+app.get('/api/businesses/:slug/days', async (req, res) => {
+  const b = await getBusinessBySlug(req.q, req.params.slug);
+  const svc = await getActiveService(req.q, b.id, req.query.service);
+  const now = nowParts(COUNTRIES[b.country].tz);
+  const last = addDays(now.date, MAX_DAYS_AHEAD);
+
+  // Dos consultas en total (no una por día): por red, cada consulta cuesta.
+  const [hours, appts] = await Promise.all([
+    req.q('SELECT weekday, open, close FROM hours WHERE business_id = $1', [b.id]),
+    req.q(
+      "SELECT date, start_min, end_min FROM appointments WHERE business_id = $1 AND date BETWEEN $2 AND $3 AND status != 'cancelada'",
+      [b.id, now.date, last],
+    ),
+  ]);
+  const hoursByDay = new Map(hours.map((h) => [h.weekday, h]));
+  const busyByDate = new Map();
+  for (const a of appts) {
+    if (!busyByDate.has(a.date)) busyByDate.set(a.date, []);
+    busyByDate.get(a.date).push(a);
+  }
+
+  const days = [];
+  for (let i = 0; i <= MAX_DAYS_AHEAD; i++) {
+    const date = addDays(now.date, i);
+    const h = hoursByDay.get(weekday(date));
+    const free = h ? slotsFor(b, svc.duration_min, h, busyByDate.get(date) ?? [], now.minutes + LEAD_MIN - i * 1440).length : 0;
+    days.push({ date, free });
+  }
+  res.json({ days });
+});
+
+app.get('/api/businesses/:slug/slots', async (req, res) => {
+  const b = await getBusinessBySlug(req.q, req.params.slug);
+  const svc = await getActiveService(req.q, b.id, req.query.service);
+  if (!isDate(req.query.date)) fail(400, 'Fecha no válida');
+  res.json({ slots: await freeSlots(req.q, b, svc.duration_min, req.query.date) });
+});
+
+app.post('/api/businesses/:slug/appointments', async (req, res) => {
+  await limit(req, 'booking', clientIp(req), ...LIMITS.booking, 'Has agendado muchas citas seguidas. Espera un rato y vuelve a intentarlo.');
+  const found = await getBusinessBySlug(req.q, req.params.slug);
+  const { date, time } = req.body;
+  if (!isDate(date) || !isHHMM(time)) fail(400, 'Elige un día y una hora');
+  const name = text(req.body.name, { field: 'Tu nombre', min: 2, max: 80 });
+  const phone = normPhone(req.body.phone, found.country);
+  const note = text(req.body.note, { field: 'La nota', max: 300 });
+
+  const code = await req.tx(async (q) => {
+    // Bloquea el negocio y relee negocio y servicio ya bloqueados: dos reservas simultáneas
+    // se atienden una detrás de otra y ven la capacidad y los servicios vigentes.
+    const b = await lockBiz(q, found.id);
+    const svc = await getActiveService(q, b.id, req.body.serviceId);
+
+    const now = nowParts(COUNTRIES[b.country].tz);
+    const { n: active } = await one(
+      q,
+      `SELECT COUNT(*)::int AS n FROM appointments
+       WHERE business_id = $1 AND client_phone = $2 AND status = 'confirmada'
+         AND (date > $3 OR (date = $3 AND start_min >= $4))`,
+      [b.id, phone, now.date, now.minutes],
+    );
+    if (active >= MAX_ACTIVE_PER_PHONE) {
+      fail(429, `Ya tienes ${active} citas próximas en este negocio. Cancela alguna para reservar otra.`);
+    }
+    if (!(await freeSlots(q, b, svc.duration_min, date)).includes(time)) {
+      fail(409, 'Ese horario acaba de ocuparse. Elige otro, por favor.');
+    }
+    const start = toMin(time);
+    const newOne = newCode();
+    await q(
+      `INSERT INTO appointments (code, business_id, service_id, service_name, price, client_name, client_phone, note, date, start_min, end_min, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+      [newOne, b.id, svc.id, svc.name, svc.price, name, phone, note, date, start, start + svc.duration_min, Date.now()],
+    );
+    return newOne;
+  });
+
+  res.status(201).json({ code });
+});
+
+app.get('/api/appointments/:code', async (req, res) => {
+  await limit(req, 'lookup', clientIp(req), ...LIMITS.lookup);
+  const a = (await one(req.q, 'SELECT * FROM appointments WHERE code = $1', [String(req.params.code)])) ?? fail(404, 'No encontramos esta cita');
+  const b = await one(req.q, 'SELECT * FROM businesses WHERE id = $1', [a.business_id]);
+  res.json({ appointment: appointmentView(a, b) });
+});
+
+app.post('/api/appointments/:code/cancel', async (req, res) => {
+  await limit(req, 'lookup', clientIp(req), ...LIMITS.lookup);
+  const a = (await one(req.q, 'SELECT * FROM appointments WHERE code = $1', [String(req.params.code)])) ?? fail(404, 'No encontramos esta cita');
+  const b = await one(req.q, 'SELECT * FROM businesses WHERE id = $1', [a.business_id]);
+  // Las condiciones van en el propio UPDATE: si entretanto el negocio la marcó como atendida
+  // o ya pasó la hora, no se toca y respondemos 409 en vez de un éxito falso.
+  const now = nowParts(COUNTRIES[b.country].tz);
+  // Este UPDATE espera al bloqueo de fila que toma el panel (FOR UPDATE), así no se cruzan.
+  const [updated] = await req.q(
+    `UPDATE appointments SET status = 'cancelada'
+     WHERE id = $1 AND status = 'confirmada' AND (date > $2 OR (date = $2 AND start_min > $3))
+     RETURNING *`,
+    [a.id, now.date, now.minutes],
+  );
+  if (!updated) fail(409, 'Esta cita ya no se puede cancelar');
+  res.json({ appointment: appointmentView(updated, b) });
+});
+
+// ---------- Cuentas ----------
+
+app.post('/api/auth/register', async (req, res) => {
+  const name = text(req.body.name, { field: 'Tu nombre', min: 2, max: 80 });
+  const email = text(req.body.email, { field: 'El correo', min: 5, max: 120 }).toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'El correo no es válido');
+  const password = typeof req.body.password === 'string' ? req.body.password : '';
+  checkPasswordStrength(password, email);
+  await limit(req, 'register', clientIp(req), ...LIMITS.register);
+
+  const rows = await req.q(
+    'INSERT INTO users (name, email, pass, created_at) VALUES ($1, $2, $3, $4) ON CONFLICT (email) DO NOTHING RETURNING id',
+    [name, email, await hashPassword(password), Date.now()],
+  );
+  if (!rows.length) fail(409, 'Ya existe una cuenta con ese correo');
+  await startSession(req, res, rows[0].id);
+  res.status(201).json({ ok: true });
+});
+
+app.post('/api/auth/login', async (req, res) => {
+  const email = String(req.body.email ?? '').trim().toLowerCase().slice(0, 120);
+  const password = String(req.body.password ?? '').slice(0, 200);
+  const ip = clientIp(req);
+  await limit(req, 'login-ip', ip, ...LIMITS.loginIp);
+
+  const [maxPair, winPair] = LIMITS.loginFailEmailIp;
+  const [maxEmail, winEmail] = LIMITS.loginFailEmail;
+  const lockedMsg = 'Demasiados intentos fallidos con esta cuenta. Espera 15 minutos y vuelve a intentarlo.';
+  if ((await peek(req.q, 'login-fail', `${email}|${ip}`, winPair)) >= maxPair || (await peek(req.q, 'login-fail-all', email, winEmail)) >= maxEmail) {
+    fail(429, lockedMsg);
+  }
+
+  const u = await one(req.q, 'SELECT id, pass FROM users WHERE email = $1', [email]);
+  // Siempre calculamos un hash (aunque el correo no exista) para tardar lo mismo en ambos casos.
+  const ok = await verifyPassword(password, u?.pass ?? DUMMY_HASH);
+  if (!u || !ok) {
+    await bump(req.q, 'login-fail', `${email}|${ip}`, winPair);
+    await bump(req.q, 'login-fail-all', email, winEmail);
+    fail(401, 'Correo o contraseña incorrectos');
+  }
+  await startSession(req, res, u.id, u.pass);
+  res.json({ ok: true });
+});
+
+/** Reglas mínimas: 8 caracteres y que no sea una contraseña obvia. */
+function checkPasswordStrength(password, email) {
+  if (password.length < 8 || password.length > 200) fail(400, 'La contraseña debe tener al menos 8 caracteres');
+  const lower = password.toLowerCase();
+  const obvious = ['12345678', '123456789', '1234567890', 'password', 'contraseña', 'contrasena', 'qwertyui', '11111111', '00000000', 'turnito'];
+  if (obvious.some((o) => lower.includes(o)) || lower === email.split('@')[0] || /^(.)\1+$/.test(password)) {
+    fail(400, 'Esa contraseña es muy fácil de adivinar. Usa otra, por ejemplo una frase corta.');
+  }
+}
+
+// ---------- Recuperar la contraseña ----------
+
+const RESET_INVALID = 'Este enlace no es válido o ya caducó. Pide uno nuevo desde "¿Olvidaste tu contraseña?".';
+
+// Paso 1: pedir el enlace. La respuesta es la misma exista o no la cuenta (no revela quién está registrado).
+app.post('/api/auth/forgot', async (req, res) => {
+  const email = String(req.body.email ?? '').trim().toLowerCase().slice(0, 120);
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'Escribe un correo válido');
+  if (isProduction && !emailEnabled) {
+    fail(503, 'La recuperación por correo todavía no está activa. Escríbenos por WhatsApp y te ayudamos a entrar.');
+  }
+  await limit(req, 'forgot-ip', clientIp(req), ...LIMITS.forgotIp);
+  await limit(req, 'forgot-email', email, ...LIMITS.forgotEmail, 'Ya te enviamos varios enlaces. Revisa tu correo (también la carpeta de spam) o espera una hora.');
+
+  const u = await one(req.q, 'SELECT id, name, email FROM users WHERE email = $1', [email]);
+  let devLink;
+  if (u) {
+    const token = crypto.randomBytes(32).toString('base64url');
+    await req.tx(async (q) => {
+      // Un enlace nuevo anula los anteriores que no se usaron.
+      await q('DELETE FROM password_resets WHERE user_id = $1 AND used_at IS NULL', [u.id]);
+      await q('INSERT INTO password_resets (token_hash, user_id, expires_at, created_at) VALUES ($1, $2, $3, $4)', [
+        hashToken(token), u.id, Date.now() + RESET_MINUTES * MIN, Date.now(),
+      ]);
+    });
+    const link = `${APP_URL}/restablecer#t=${token}`; // en el "#": no viaja al servidor ni queda en logs
+    const sending = sendEmail({ to: u.email, ...resetEmail({ name: u.name, link, minutes: RESET_MINUTES }) });
+    if (process.env.VERCEL) {
+      // Respondemos ya y el correo termina de enviarse en segundo plano:
+      // así la respuesta no tarda más cuando la cuenta existe.
+      const { waitUntil } = await import('@vercel/functions');
+      waitUntil(sending);
+    } else {
+      await sending;
+    }
+    // Solo en desarrollo y sin servicio de correo: devolvemos el enlace para poder probar.
+    if (!isProduction && !emailEnabled) devLink = link;
+  }
+  res.json({ ok: true, ...(devLink ? { devLink } : {}) });
+});
+
+/** Busca un enlace de recuperación vigente (dentro de una transacción, bloqueándolo). */
+const findReset = (q, token) =>
+  one(
+    q,
+    `SELECT pr.user_id, u.email FROM password_resets pr JOIN users u ON u.id = pr.user_id
+     WHERE pr.token_hash = $1 AND pr.used_at IS NULL AND pr.expires_at > $2
+     FOR UPDATE OF pr`,
+    [hashToken(token), Date.now()],
+  );
+
+const readToken = (body) => {
+  const t = typeof body.token === 'string' ? body.token : '';
+  return /^[A-Za-z0-9_-]{20,100}$/.test(t) ? t : fail(400, RESET_INVALID);
+};
+
+// Comprobar el enlace antes de mostrar el formulario (POST: el token no va en la URL).
+app.post('/api/auth/reset/check', async (req, res) => {
+  await limit(req, 'reset-ip', clientIp(req), ...LIMITS.resetIp);
+  const r = await findReset(req.q, readToken(req.body));
+  res.json({ valid: Boolean(r) });
+});
+
+// Paso 2: elegir la contraseña nueva. Cierra todas las sesiones y deja al usuario dentro.
+app.post('/api/auth/reset', async (req, res) => {
+  await limit(req, 'reset-ip', clientIp(req), ...LIMITS.resetIp);
+  const token = readToken(req.body);
+  const password = typeof req.body.password === 'string' ? req.body.password : '';
+  await req.tx(async (q) => {
+    const r = (await findReset(q, token)) ?? fail(400, RESET_INVALID);
+    checkPasswordStrength(password, r.email);
+    const newHash = await hashPassword(password);
+    await q('SELECT id FROM users WHERE id = $1 FOR UPDATE', [r.user_id]);
+    await q('UPDATE users SET pass = $1 WHERE id = $2', [newHash, r.user_id]);
+    await q('UPDATE password_resets SET used_at = $1 WHERE token_hash = $2', [Date.now(), hashToken(token)]);
+    await q('DELETE FROM password_resets WHERE user_id = $1 AND used_at IS NULL', [r.user_id]);
+    await q('DELETE FROM sessions WHERE user_id = $1', [r.user_id]);
+    await startSession(req, res, r.user_id, newHash, q);
+  });
+  res.json({ ok: true });
+});
+
+// Cambiar la contraseña desde el panel. Cierra las demás sesiones (otros dispositivos).
+app.put('/api/auth/password', requireUser, async (req, res) => {
+  await limit(req, 'password', req.user.id, ...LIMITS.password);
+  const current = String(req.body.current ?? '');
+  const next = typeof req.body.next === 'string' ? req.body.next : '';
+  checkPasswordStrength(next, req.user.email);
+  const newHash = await hashPassword(next);
+  await req.tx(async (q) => {
+    // Bloquea al usuario: dos cambios simultáneos se hacen uno detrás de otro y el segundo
+    // ya tiene que conocer la contraseña nueva.
+    const u = await one(q, 'SELECT pass FROM users WHERE id = $1 FOR UPDATE', [req.user.id]);
+    if (!(await verifyPassword(current, u.pass))) fail(400, 'La contraseña actual no es correcta');
+    await q('UPDATE users SET pass = $1 WHERE id = $2', [newHash, req.user.id]);
+    // Cierra TODAS las sesiones (también copias robadas de esta) y abre una nueva para este dispositivo.
+    await q('DELETE FROM sessions WHERE user_id = $1', [req.user.id]);
+    await startSession(req, res, req.user.id, newHash, q);
+  });
+  res.json({ ok: true });
+});
+
+app.post('/api/auth/logout', async (req, res) => {
+  const token = readCookie(req, 'sid');
+  if (token) await req.q('DELETE FROM sessions WHERE token = $1', [hashToken(token)]);
+  res.clearCookie('sid', { path: '/' });
+  res.json({ ok: true });
+});
+
+app.get('/api/me', async (req, res) => {
+  const user = await currentUser(req);
+  if (!user) return res.json({ user: null, business: null });
+  const b = await one(req.q, 'SELECT * FROM businesses WHERE owner_id = $1', [user.id]);
+  res.json({ user, business: b ? publicBusiness(b) : null });
+});
+
+// ---------- Panel del negocio ----------
+
+function businessInput(body) {
+  const country = String(body.country ?? '');
+  if (!Object.hasOwn(COUNTRIES, country)) fail(400, 'Elige un país');
+  const category = String(body.category ?? '');
+  if (!Object.hasOwn(CATEGORIES, category)) fail(400, 'Elige una categoría');
+  const options = paymentOptions(country);
+  const methods = Array.isArray(body.paymentMethods) ? body.paymentMethods : [];
+  if (methods.some((k) => typeof k !== 'string' || !Object.hasOwn(options, k))) fail(400, 'Forma de pago no válida');
+  return {
+    name: text(body.name, { field: 'El nombre del negocio', min: 2, max: 80 }),
+    category,
+    country,
+    city: text(body.city, { field: 'La ciudad', min: 2, max: 60 }),
+    address: text(body.address, { field: 'La dirección', max: 160 }),
+    whatsapp: normPhone(body.whatsapp, country),
+    description: text(body.description, { field: 'La descripción', max: 600 }),
+    capacity: int(body.capacity, { field: 'La capacidad', min: 1, max: 20 }),
+    // En el orden de la lista oficial y sin repetidos.
+    paymentMethods: Object.keys(options).filter((k) => methods.includes(k)),
+    paymentNotes: text(body.paymentNotes, { field: 'Las indicaciones de pago', max: 300 }),
+  };
+}
+
+app.post('/api/my/business', requireUser, async (req, res) => {
+  const d = businessInput(req.body);
+  const created = await req.tx(async (q) => {
+    // Bloquea al usuario para que dos envíos seguidos no creen dos negocios.
+    await q('SELECT id FROM users WHERE id = $1 FOR UPDATE', [req.user.id]);
+    const existing = await one(q, 'SELECT id FROM businesses WHERE owner_id = $1', [req.user.id]);
+    if (existing) {
+      await lockBiz(q, existing.id); // la capacidad no cambia en mitad de una reserva
+      // El slug no cambia al renombrar: los enlaces ya compartidos siguen funcionando.
+      await q(
+        `UPDATE businesses SET name = $1, category = $2, country = $3, city = $4, address = $5, whatsapp = $6, description = $7,
+                               capacity = $8, payment_methods = $9, payment_notes = $10
+         WHERE id = $11`,
+        [d.name, d.category, d.country, d.city, d.address, d.whatsapp, d.description, d.capacity, d.paymentMethods.join(','), d.paymentNotes, existing.id],
+      );
+      await refreshSearch(q, existing.id);
+      return false;
+    }
+    await createBusiness(q, req.user.id, d);
+    return true;
+  });
+  const b = await one(req.q, 'SELECT * FROM businesses WHERE owner_id = $1', [req.user.id]);
+  res.status(created ? 201 : 200).json({ business: publicBusiness(b) });
+});
+
+// ---------- Fotos ----------
+
+const MAX_GALLERY = 30;
+const IMAGE_KINDS = ['avatar', 'banner', 'gallery'];
+
+// Sube una foto: ?kind=avatar|banner|gallery&w=ancho&h=alto, con la imagen como cuerpo de la petición.
+// El navegador ya la manda comprimida (WebP); aquí comprobamos que de verdad es una imagen.
+app.post(
+  '/api/my/images',
+  requireBusiness,
+  express.raw({ type: ['image/webp', 'image/jpeg', 'image/png'], limit: '3mb' }),
+  async (req, res) => {
+    if (!storageEnabled) fail(503, 'Las fotos todavía no están activadas en este sitio.');
+    const kind = String(req.query.kind ?? '');
+    if (!IMAGE_KINDS.includes(kind)) fail(400, 'Tipo de foto no válido');
+    const type = sniffImage(req.body);
+    if (!type) fail(400, 'Ese archivo no es una imagen JPG, PNG o WebP.');
+    const width = int(req.query.w, { field: 'El ancho de la foto', min: 1, max: 10000 });
+    const height = int(req.query.h, { field: 'El alto de la foto', min: 1, max: 10000 });
+    await limit(req, 'upload', req.biz.id, ...LIMITS.uploads, 'Has subido muchas fotos seguidas. Espera un rato y sigue.');
+    if (kind === 'gallery') {
+      const { n } = await one(req.q, 'SELECT COUNT(*)::int AS n FROM gallery WHERE business_id = $1', [req.biz.id]);
+      if (n >= MAX_GALLERY) fail(400, `La galería admite hasta ${MAX_GALLERY} fotos. Borra alguna para subir otra.`);
+    }
+
+    const url = await saveImage(`b${req.biz.id}/${kind}`, req.body, type);
+    let old = null;
+    let photo = null;
+    try {
+      await req.tx(async (q) => {
+        const biz = await lockBiz(q, req.biz.id);
+        if (kind === 'gallery') {
+          // Se vuelve a contar con el negocio bloqueado: dos subidas a la vez no pasan del máximo.
+          const { n, last } = await one(q, 'SELECT COUNT(*)::int AS n, COALESCE(MAX(position), 0) AS last FROM gallery WHERE business_id = $1', [biz.id]);
+          if (n >= MAX_GALLERY) fail(400, `La galería admite hasta ${MAX_GALLERY} fotos. Borra alguna para subir otra.`);
+          photo = await one(
+            q,
+            'INSERT INTO gallery (business_id, url, width, height, position, created_at) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *',
+            [biz.id, url, width, height, last + 1, Date.now()],
+          );
+        } else {
+          const column = kind === 'avatar' ? 'avatar_url' : 'banner_url';
+          old = biz[column];
+          await q(`UPDATE businesses SET ${column} = $1 WHERE id = $2`, [url, biz.id]);
+        }
+      });
+    } catch (err) {
+      await deleteImage(url); // no dejamos archivos huérfanos si la base de datos falló
+      throw err;
+    }
+    await deleteImage(old);
+    const b = await one(req.q, 'SELECT * FROM businesses WHERE id = $1', [req.biz.id]);
+    res.status(201).json({ business: publicBusiness(b), photo: photo && publicPhoto(photo) });
+  },
+);
+
+app.delete('/api/my/images/:kind', requireBusiness, async (req, res) => {
+  const column = { avatar: 'avatar_url', banner: 'banner_url' }[req.params.kind] ?? fail(400, 'Tipo de foto no válido');
+  const old = await req.tx(async (q) => {
+    const biz = await lockBiz(q, req.biz.id);
+    await q(`UPDATE businesses SET ${column} = NULL WHERE id = $1`, [biz.id]);
+    return biz[column];
+  });
+  await deleteImage(old);
+  const b = await one(req.q, 'SELECT * FROM businesses WHERE id = $1', [req.biz.id]);
+  res.json({ business: publicBusiness(b) });
+});
+
+app.get('/api/my/gallery', requireBusiness, async (req, res) => {
+  const rows = await req.q('SELECT * FROM gallery WHERE business_id = $1 ORDER BY position, id', [req.biz.id]);
+  res.json({ gallery: rows.map(publicPhoto) });
+});
+
+app.patch('/api/my/gallery/:id', requireBusiness, async (req, res) => {
+  const caption = text(req.body.caption, { field: 'La descripción', max: 140 });
+  const row = await one(req.q, 'UPDATE gallery SET caption = $1 WHERE id = $2 AND business_id = $3 RETURNING *', [
+    caption, toId(req.params.id), req.biz.id,
+  ]);
+  if (!row) fail(404, 'Foto no encontrada');
+  res.json({ photo: publicPhoto(row) });
+});
+
+// Nuevo orden de la galería: la lista completa de ids en el orden deseado.
+app.put('/api/my/gallery/order', requireBusiness, async (req, res) => {
+  const ids = Array.isArray(req.body.ids) ? req.body.ids.map(toId) : fail(400, 'Orden no válido');
+  await req.tx(async (q) => {
+    await lockBiz(q, req.biz.id);
+    const current = (await q('SELECT id FROM gallery WHERE business_id = $1', [req.biz.id])).map((r) => r.id);
+    const same = ids.length === current.length && new Set(ids).size === ids.length && ids.every((id) => current.includes(id));
+    if (!same) fail(409, 'La galería cambió mientras tanto. Recarga e inténtalo de nuevo.');
+    for (const [i, id] of ids.entries()) await q('UPDATE gallery SET position = $1 WHERE id = $2', [i + 1, id]);
+  });
+  res.json({ ok: true });
+});
+
+app.delete('/api/my/gallery/:id', requireBusiness, async (req, res) => {
+  const row = await one(req.q, 'DELETE FROM gallery WHERE id = $1 AND business_id = $2 RETURNING url', [toId(req.params.id), req.biz.id]);
+  if (!row) fail(404, 'Foto no encontrada');
+  await deleteImage(row.url);
+  res.json({ ok: true });
+});
+
+// Tasa del día (bolívares por dólar) que el negocio usa para mostrar el equivalente en Bs. Vacía = no mostrar Bs.
+app.put('/api/my/rate', requireBusiness, async (req, res) => {
+  if (!COUNTRIES[req.biz.country].bolivares) fail(400, 'La tasa solo aplica a negocios en Venezuela');
+  const raw = req.body.rate;
+  const rate = raw === null || raw === '' ? null : Number(raw);
+  if (rate !== null && (!Number.isFinite(rate) || rate <= 0 || rate > 1e9)) fail(400, 'Escribe la tasa como un número, por ejemplo 98,50');
+  const row = await one(
+    req.q,
+    'UPDATE businesses SET usd_rate = $1, usd_rate_at = $2 WHERE id = $3 RETURNING *',
+    [rate === null ? null : Math.round(rate * 10000) / 10000, rate === null ? null : Date.now(), req.biz.id],
+  );
+  res.json({ business: publicBusiness(row) });
+});
+
+app.get('/api/my/services', requireBusiness, async (req, res) => {
+  const rows = await req.q('SELECT * FROM services WHERE business_id = $1 AND deleted = 0 ORDER BY id', [req.biz.id]);
+  res.json({ services: rows.map(publicService) });
+});
+
+function serviceInput(body) {
+  const duration = int(body.duration, { field: 'La duración', min: 5, max: 480 });
+  const price = body.price;
+  if (typeof price !== 'number' || !Number.isFinite(price) || price < 0 || price > 1e9) fail(400, 'El precio no es válido');
+  return {
+    name: text(body.name, { field: 'El nombre del servicio', min: 2, max: 80 }),
+    duration,
+    price: Math.round(price * 100) / 100,
+    active: body.active === false ? 0 : 1,
+  };
+}
+
+// Los cambios de servicios bloquean el negocio y recalculan la búsqueda en la misma transacción.
+app.post('/api/my/services', requireBusiness, async (req, res) => {
+  const s = serviceInput(req.body);
+  const row = await req.tx(async (q) => {
+    await lockBiz(q, req.biz.id);
+    const r = await one(q, 'INSERT INTO services (business_id, name, duration_min, price, active) VALUES ($1, $2, $3, $4, $5) RETURNING *', [
+      req.biz.id, s.name, s.duration, s.price, s.active,
+    ]);
+    await refreshSearch(q, req.biz.id);
+    return r;
+  });
+  res.status(201).json({ service: publicService(row) });
+});
+
+app.put('/api/my/services/:id', requireBusiness, async (req, res) => {
+  const s = serviceInput(req.body);
+  const row = await req.tx(async (q) => {
+    await lockBiz(q, req.biz.id);
+    const r = await one(
+      q,
+      `UPDATE services SET name = $1, duration_min = $2, price = $3, active = $4
+       WHERE id = $5 AND business_id = $6 AND deleted = 0 RETURNING *`,
+      [s.name, s.duration, s.price, s.active, toId(req.params.id), req.biz.id],
+    );
+    if (!r) fail(404, 'Servicio no encontrado');
+    await refreshSearch(q, req.biz.id);
+    return r;
+  });
+  res.json({ service: publicService(row) });
+});
+
+app.delete('/api/my/services/:id', requireBusiness, async (req, res) => {
+  await req.tx(async (q) => {
+    await lockBiz(q, req.biz.id);
+    // Borrado lógico: las citas pasadas siguen mostrando el servicio.
+    const rows = await q('UPDATE services SET deleted = 1, active = 0 WHERE id = $1 AND business_id = $2 AND deleted = 0 RETURNING id', [
+      toId(req.params.id), req.biz.id,
+    ]);
+    if (!rows.length) fail(404, 'Servicio no encontrado');
+    await refreshSearch(q, req.biz.id);
+  });
+  res.json({ ok: true });
+});
+
+app.get('/api/my/hours', requireBusiness, async (req, res) => {
+  res.json({ hours: await req.q('SELECT weekday, open, close FROM hours WHERE business_id = $1 ORDER BY weekday', [req.biz.id]) });
+});
+
+app.put('/api/my/hours', requireBusiness, async (req, res) => {
+  const days = Array.isArray(req.body.days) ? req.body.days : fail(400, 'Horario no válido');
+  const seen = new Set();
+  const clean = days.map((d) => {
+    if (!d || typeof d !== 'object') fail(400, 'Horario no válido');
+    const wd = int(d.weekday, { field: 'El día', min: 0, max: 6 });
+    if (seen.has(wd)) fail(400, 'Hay un día repetido');
+    seen.add(wd);
+    if (!isHHMM(d.open) || !isHHMM(d.close) || toMin(d.open) >= toMin(d.close)) {
+      fail(400, 'Revisa las horas: la apertura debe ser antes del cierre');
+    }
+    return [wd, d.open, d.close];
+  });
+  await req.tx(async (q) => {
+    await lockBiz(q, req.biz.id); // dos guardados a la vez se aplican uno tras otro
+    await q('DELETE FROM hours WHERE business_id = $1', [req.biz.id]);
+    for (const [wd, open, close] of clean) {
+      await q('INSERT INTO hours (business_id, weekday, open, close) VALUES ($1, $2, $3, $4)', [req.biz.id, wd, open, close]);
+    }
+  });
+  res.json({ ok: true });
+});
+
+// Resumen de varios días para la tira semanal de la agenda: citas, ingreso y si el negocio abre.
+app.get('/api/my/appointments/summary', requireBusiness, async (req, res) => {
+  const from = isDate(req.query.from) ? req.query.from : nowParts(COUNTRIES[req.biz.country].tz).date;
+  const days = int(req.query.days ?? 7, { field: 'Los días', min: 1, max: 42 });
+  const to = addDays(from, days - 1);
+  const [rows, hours] = await Promise.all([
+    req.q(
+      `SELECT date, COUNT(*)::int AS n, COALESCE(SUM(price), 0) AS revenue
+       FROM appointments WHERE business_id = $1 AND date BETWEEN $2 AND $3 AND status NOT IN ('cancelada', 'no_asistio')
+       GROUP BY date`,
+      [req.biz.id, from, to],
+    ),
+    req.q('SELECT weekday, open, close FROM hours WHERE business_id = $1', [req.biz.id]),
+  ]);
+  const byDate = new Map(rows.map((r) => [r.date, r]));
+  const byWd = new Map(hours.map((h) => [h.weekday, h]));
+  res.json({
+    days: Array.from({ length: days }, (_, i) => {
+      const date = addDays(from, i);
+      const h = byWd.get(weekday(date));
+      return { date, count: byDate.get(date)?.n ?? 0, revenue: byDate.get(date)?.revenue ?? 0, open: h?.open ?? null, close: h?.close ?? null };
+    }),
+  });
+});
+
+// Horas libres para anotar una cita desde el panel.
+app.get('/api/my/slots', requireBusiness, async (req, res) => {
+  const svc = await getActiveService(req.q, req.biz.id, req.query.service);
+  if (!isDate(req.query.date)) fail(400, 'Fecha no válida');
+  res.json({ slots: await freeSlots(req.q, req.biz, svc.duration_min, req.query.date, null, { owner: true }) });
+});
+
+// Cita anotada por el negocio (cliente que llamó, escribió o llegó sin cita). El celular es opcional.
+app.post('/api/my/appointments', requireBusiness, async (req, res) => {
+  const { date, time } = req.body;
+  if (!isDate(date) || !isHHMM(time)) fail(400, 'Elige el día y la hora');
+  const name = text(req.body.name, { field: 'El nombre del cliente', min: 2, max: 80 });
+  const rawPhone = String(req.body.phone ?? '').trim();
+  const phone = rawPhone ? normPhone(rawPhone, req.biz.country) : '';
+  const note = text(req.body.note, { field: 'La nota', max: 300 });
+
+  const appt = await req.tx(async (q) => {
+    const b = await lockBiz(q, req.biz.id);
+    const svc = await getActiveService(q, b.id, req.body.serviceId);
+    if (!(await freeSlots(q, b, svc.duration_min, date, null, { owner: true })).includes(time)) {
+      fail(409, 'Esa hora ya no está libre. Elige otra.');
+    }
+    const start = toMin(time);
+    return one(
+      q,
+      `INSERT INTO appointments (code, business_id, service_id, service_name, price, client_name, client_phone, note, date, start_min, end_min, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id, code`,
+      [newCode(), b.id, svc.id, svc.name, svc.price, name, phone, note, date, start, start + svc.duration_min, Date.now()],
+    );
+  });
+  res.status(201).json({ id: appt.id, code: appt.code });
+});
+
+app.get('/api/my/appointments', requireBusiness, async (req, res) => {
+  const date = isDate(req.query.date) ? req.query.date : nowParts(COUNTRIES[req.biz.country].tz).date;
+  const rows = await req.q('SELECT * FROM appointments WHERE business_id = $1 AND date = $2 ORDER BY start_min, id', [req.biz.id, date]);
+  res.json({
+    date,
+    appointments: rows.map((a) => ({
+      id: a.id,
+      code: a.code,
+      status: a.status,
+      date: a.date,
+      start: fromMin(a.start_min),
+      end: fromMin(a.end_min),
+      serviceName: a.service_name,
+      price: a.price,
+      clientName: a.client_name,
+      clientPhone: a.client_phone,
+      note: a.note,
+    })),
+  });
+});
+
+app.patch('/api/my/appointments/:id', requireBusiness, async (req, res) => {
+  const status = String(req.body.status ?? '');
+  if (!STATUSES.includes(status)) fail(400, 'Estado no válido');
+  await req.tx(async (q) => {
+    const biz = await lockBiz(q, req.biz.id);
+    const a =
+      (await one(q, 'SELECT * FROM appointments WHERE id = $1 AND business_id = $2 FOR UPDATE', [toId(req.params.id), biz.id])) ??
+      fail(404, 'Cita no encontrada');
+    // El panel indica el estado que estaba viendo: si cambió (p. ej. el cliente canceló), no lo pisamos.
+    if (req.body.from !== undefined && req.body.from !== a.status) {
+      fail(409, `Esta cita cambió mientras tanto (ahora está "${a.status.replace('_', ' ')}"). Revisa la agenda.`);
+    }
+    // Sacar una cita de "cancelada" (a cualquier otro estado) vuelve a ocupar su hueco:
+    // no puede pasarse de la capacidad si entretanto lo tomó otra persona.
+    if (a.status === 'cancelada' && status !== 'cancelada') {
+      const busy = await busyOn(q, biz.id, a.date, a.id);
+      if (peakLoad(busy, a.start_min, a.end_min) >= biz.capacity) {
+        fail(409, 'Ese horario ya está ocupado por otra cita');
+      }
+    }
+    await q('UPDATE appointments SET status = $1 WHERE id = $2', [status, a.id]);
+  });
+  res.json({ ok: true });
+});
+
+// ---------- Errores ----------
+
+app.use('/api', (req, res) => res.status(404).json({ error: 'No encontrado' }));
+
+app.use((err, req, res, next) => {
+  if (err instanceof HttpError) return res.status(err.status).json({ error: err.message });
+  if (err?.type === 'entity.parse.failed') return res.status(400).json({ error: 'Datos no válidos' });
+  if (err?.type === 'entity.too.large') return res.status(413).json({ error: 'El archivo es demasiado grande.' });
+  if (err?.status === 404 && req.path.startsWith('/uploads/')) return res.status(404).end();
+  console.error(err);
+  res.status(500).json({ error: 'Algo salió mal en el servidor' });
+});
+
+// En Vercel la app se exporta y la plataforma la ejecuta; en local arrancamos el servidor.
+export default app;
+
+if (!process.env.VERCEL) {
+  app.listen(PORT, () => {
+    console.log(`Turnito listo en http://localhost:${PORT}`);
+    db().catch((e) => console.error('Error preparando la base de datos:', e));
+  });
+}
