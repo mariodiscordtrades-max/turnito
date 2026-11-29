@@ -1,0 +1,14 @@
+{
+  "name": "Turnito",
+  "short_name": "Turnito",
+  "description": "Agenda tu cita en barberías, peluquerías, uñas y spas de Venezuela.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FFF6EC",
+  "theme_color": "#2A1458",
+  "icons": [
+    { "src": "/img/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/img/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/favicon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

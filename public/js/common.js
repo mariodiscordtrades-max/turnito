@@ -132,7 +132,9 @@ export function hue(name) {
   for (const ch of String(name)) h = (h * 31 + ch.charCodeAt(0)) % 360;
   return h;
 }
-export const avatarStyle = (name) => `background:hsl(${hue(name)} 55% 45%)`;
+// Colores de la marca para los avatares sin foto (todos con buen contraste para letras blancas).
+const AVATAR_COLORS = ['#2a1458', '#e8461f', '#0b8a7c', '#5b2ea6', '#c2365c', '#b86e00', '#1f6f8b'];
+export const avatarStyle = (name) => `background:${AVATAR_COLORS[hue(name) % AVATAR_COLORS.length]}`;
 
 /** Avatar del negocio: su foto de perfil o, si no tiene, sus iniciales sobre un color. */
 // eager: para lo que se ve nada más abrir (portada y perfil de la página del negocio) — carga con prioridad.
@@ -202,8 +204,15 @@ export async function uploadImage(kind, { blob, width, height }) {
   if (!res.ok) throw new Error(data.error || 'No se pudo subir la foto.');
   return data;
 }
-export const coverStyle = (name) =>
-  `background:linear-gradient(135deg, hsl(${hue(name)} 70% 88%), hsl(${(hue(name) + 40) % 360} 70% 80%))`;
+// Portadas sin foto: degradados suaves con los tonos de la marca.
+const COVER_GRADIENTS = [
+  ['#ffd9cc', '#ffc23d'], ['#efe2ff', '#ffb8a3'], ['#c9f2ea', '#fff1cf'],
+  ['#ffe0a3', '#ff9c7d'], ['#d9ccf5', '#9be3d6'], ['#ffe8df', '#e4d6ff'],
+];
+export const coverStyle = (name) => {
+  const [a, b] = COVER_GRADIENTS[hue(name) % COVER_GRADIENTS.length];
+  return `background:linear-gradient(135deg, ${a}, ${b})`;
+};
 
 let toastTimer;
 export function toast(msg, kind = '') {
@@ -314,7 +323,7 @@ export function countUp(el, to, format = (n) => String(Math.round(n))) {
 /** Lluvia breve de confeti, para celebrar una reserva. */
 export function confetti() {
   if (reduceMotion) return;
-  const colors = ['#e0583a', '#f4a259', '#1fa855', '#5b6cf0', '#f2c94c', '#e86fa6'];
+  const colors = ['#ff5a36', '#ffc23d', '#14b8a6', '#2a1458', '#ff9c7d', '#7c4ddb'];
   for (let i = 0; i < 36; i++) {
     const p = document.createElement('span');
     p.className = 'confetti';
