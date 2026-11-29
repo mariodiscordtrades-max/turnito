@@ -2,6 +2,7 @@ import {
   $, $$, api, esc, money, bs, priceHtml, fmtTime, since, parseDecimal, duration, longDate, titleDate, todayIn, addDays, WEEKDAYS,
   waLink, toast, params, countUp, avatarHtml, coverHtml, compressImage, uploadImage,
 } from './common.js';
+import { parseVoice, yesNo } from './voz.js';
 
 const app = $('#app');
 const state = { user: null, biz: null, config: null, tab: params.get('tab') || 'agenda', date: null };
@@ -343,6 +344,7 @@ const AG_ICON = {
   share: svg('<circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8.6 13.5 6.8 4M15.4 6.5l-6.8 4"/>'),
   moon: svg('<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>'),
   plus: svg('<path d="M12 5v14M5 12h14"/>'),
+  mic: svg('<rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"/>'),
 };
 
 function dayPill(d, today) {
@@ -392,6 +394,7 @@ async function renderAgenda(el, ticket) {
       <div class="ag-tools">
         ${isToday ? '' : '<button type="button" class="pill-btn" id="go-today">Hoy</button>'}
         <input type="date" class="ag-date" id="agenda-date" value="${state.date}" aria-label="Ir a una fecha">
+        <button type="button" class="btn btn-sm btn-voice" id="voice-appt" title="Dicta la cita con tu voz">${AG_ICON.mic} Dictar cita</button>
         <button type="button" class="btn btn-sm" id="add-appt">${AG_ICON.plus} Agregar cita</button>
       </div>
     </div>
@@ -422,6 +425,7 @@ async function renderAgenda(el, ticket) {
     const weekBtn = e.target.closest('[data-week]');
     if (weekBtn) return goTo(addDays(state.date, Number(weekBtn.dataset.week)));
     if (e.target.closest('#go-today')) return goTo(today);
+    if (e.target.closest('#voice-appt')) return openVoiceAppointment();
     if (e.target.closest('#add-appt, [data-add]')) return openAddAppointment();
     const tabBtn = e.target.closest('[data-go-tab]');
     if (tabBtn) return $(`.ptab[data-tab="${tabBtn.dataset.goTab}"]`)?.click();
@@ -557,7 +561,7 @@ function apptCard(a, i, isNext = false) {
 
 // ---------- Agregar cita desde el panel ----------
 
-function openAddAppointment() {
+function openAddAppointment(prefill = {}) {
   const b = state.biz;
   const services = state.activeServices ?? [];
   if (!services.length) return toast('Primero agrega un servicio en la pestaña Servicios.', 'err');
@@ -622,9 +626,14 @@ function openAddAppointment() {
       if (mine === req) box.innerHTML = `<p class="muted small" style="grid-column:1/-1;margin:0">${esc(err.message)}</p>`;
     }
   }
+  // Datos que vienen de una cita dictada por voz (para corregir lo que no se entendió).
+  if (prefill.serviceId) form.serviceId.value = String(prefill.serviceId);
+  if (prefill.date && prefill.date >= today) form.date.value = prefill.date;
+  form.name.value = prefill.name ?? '';
+  form.phone.value = prefill.phone ?? '';
   form.serviceId.onchange = loadSlots;
   form.date.onchange = loadSlots;
-  loadSlots();
+  loadSlots().then(() => modal.querySelector(`.slot[data-time="${prefill.time}"]`)?.click());
   form.name.focus();
 
   form.onsubmit = async (e) => {
@@ -649,6 +658,312 @@ function openAddAppointment() {
       if (err.status === 409) loadSlots();
     }
   };
+}
+
+// ---------- Dictar una cita con la voz ----------
+
+const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+const minutesOf = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
+const isHHMM = (t) => /^\d{2}:\d{2}$/.test(t);
+
+function openVoiceAppointment() {
+  const b = state.biz;
+  const services = state.activeServices ?? [];
+  if (!services.length) return toast('Primero agrega un servicio en la pestaña Servicios.', 'err');
+  const today = todayIn(b.tz);
+  const lang = b.country === 'VE' ? 'es-VE' : 'es-MX';
+  const example = services[0].name.split(/[+(]/)[0].trim().toLowerCase();
+
+  const modal = document.createElement('div');
+  modal.className = 'modal';
+  modal.innerHTML = `
+    <div class="card modal-card voice-card" role="dialog" aria-modal="true" aria-labelledby="voice-title">
+      <button type="button" class="icon-btn voice-x" data-close aria-label="Cerrar">✕</button>
+      <h3 id="voice-title" style="margin:0">Dictar cita</h3>
+      <div id="voice-body"></div>
+      <form id="voice-type" class="voice-type" novalidate>
+        <input name="text" placeholder="…o escríbelo aquí" autocomplete="off" aria-label="Escribe la cita">
+        <button type="submit" class="pill-btn">Listo</button>
+      </form>
+    </div>`;
+  document.body.append(modal);
+  document.body.style.overflow = 'hidden';
+  const body = modal.querySelector('#voice-body');
+
+  // Cada acción nueva (repetir, escribir, elegir hora, cerrar) sube "turn": todo lo que llegue
+  // de una escucha o consulta anterior se descarta. Solo hay un reconocimiento de voz vivo.
+  let turn = 0;
+  let closed = false;
+  let rec = null;
+  let draft = null; // lo entendido en el intento vigente
+  let saving = false;
+
+  function cancelPending() {
+    turn++;
+    if (rec) {
+      try { rec.abort(); } catch { /* ya estaba detenido */ }
+      rec = null;
+    }
+  }
+
+  /**
+   * Escucha una frase. Devuelve el texto final, '' si no oyó nada, o null si otra acción
+   * la reemplazó mientras tanto. onStart avisa cuando el micrófono de verdad está abierto.
+   */
+  async function listen({ onPartial, onStart } = {}) {
+    const prev = rec;
+    cancelPending();
+    const mine = turn;
+    // El navegador solo admite un reconocimiento: se espera a que el anterior termine de verdad.
+    if (prev) await Promise.race([prev.ended, new Promise((r) => setTimeout(r, 1000))]);
+    if (mine !== turn || closed) return null;
+    return new Promise((resolve, reject) => {
+      const r = new Recognition();
+      let markEnded;
+      r.ended = new Promise((res) => (markEnded = res));
+      rec = r;
+      r.lang = lang;
+      r.interimResults = true;
+      r.maxAlternatives = 1;
+      let finalText = '';
+      let failure = null;
+      const alive = () => mine === turn && !closed;
+      r.onstart = () => alive() && onStart?.();
+      r.onresult = (e) => {
+        if (!alive()) return;
+        let interim = '';
+        for (const res of e.results) (res.isFinal ? (finalText = res[0].transcript) : (interim += res[0].transcript));
+        onPartial?.(finalText || interim);
+      };
+      r.onerror = (e) => {
+        if (e.error === 'no-speech' || e.error === 'aborted') return;
+        failure = {
+          'not-allowed': 'No hay permiso para usar el micrófono. Actívalo en el candado junto a la dirección de la página (y en los permisos de Chrome del teléfono).',
+          'service-not-allowed': 'No hay permiso para usar el micrófono. En iPhone, activa Siri y Dictado en Ajustes.',
+          'audio-capture': 'No encontramos un micrófono en este equipo.',
+          network: 'Para entender la voz hace falta internet. Revisa tu conexión.',
+        }[e.error] || 'No pudimos escucharte. Intenta de nuevo o escríbelo.';
+      };
+      r.onend = () => {
+        markEnded();
+        if (rec === r) rec = null;
+        if (!alive()) return resolve(null);
+        if (failure) return reject(new Error(failure));
+        resolve(finalText.trim());
+      };
+      try {
+        r.start();
+      } catch {
+        markEnded();
+        if (rec === r) rec = null;
+        reject(new Error('No pudimos abrir el micrófono. Intenta de nuevo o escríbelo.'));
+      }
+    });
+  }
+
+  const close = () => {
+    closed = true;
+    cancelPending();
+    modal.remove();
+    document.body.style.overflow = '';
+    document.removeEventListener('keydown', onKey);
+  };
+  const onKey = (e) => e.key === 'Escape' && close();
+  document.addEventListener('keydown', onKey);
+
+  // ----- Pantalla 1: escuchar -----
+  function showListening(hint = '') {
+    body.innerHTML = `
+      <button type="button" class="voice-mic" data-listen aria-label="Hablar">${AG_ICON.mic}</button>
+      <p class="voice-live" id="voice-live">${esc(hint || 'Toca el micrófono y di la cita.')}</p>
+      <p class="voice-example">Ejemplo: <em>«Carlos quiere ${esc(example)} mañana a las 4 de la tarde»</em></p>`;
+  }
+
+  async function listenForAppointment() {
+    if (!Recognition) {
+      cancelPending();
+      return showListening('Este navegador no reconoce la voz. Usa Chrome, o escribe la cita abajo.');
+    }
+    showListening('Abriendo el micrófono…');
+    const mic = body.querySelector('.voice-mic');
+    const live = body.querySelector('#voice-live');
+    try {
+      const text = await listen({
+        onStart: () => {
+          mic.classList.add('on');
+          live.textContent = 'Te escucho…';
+        },
+        onPartial: (t) => (live.textContent = `«${t}»`),
+      });
+      if (text === null) return; // otra acción tomó el control
+      if (!text) return showListening('No te oí. Toca el micrófono e inténtalo otra vez.');
+      await understand(text);
+    } catch (err) {
+      if (!closed) showListening(err.message);
+    }
+  }
+
+  // ----- Pantalla 2: lo que entendimos -----
+  async function understand(text) {
+    cancelPending();
+    const mine = turn;
+    const p = parseVoice(text, { services, today });
+    const d = { text, name: p.name, serviceId: p.serviceId, date: p.date, time: null, phone: p.phone, wanted: p.times, choices: [], choiceLabel: '', problem: '' };
+    body.innerHTML = '<div class="spinner"></div>';
+
+    if (d.date && d.date < today) {
+      d.problem = 'Ese día ya pasó.';
+    } else if (d.serviceId && d.date && p.times.length) {
+      try {
+        const res = await api(`/api/my/slots?service=${d.serviceId}&date=${d.date}`);
+        if (mine !== turn || closed) return;
+        const slots = res.slots.filter(isHHMM);
+        const free = p.times.filter((t) => slots.includes(t));
+        // Con "a las 4" se descarta sola la opción de madrugada (04:00); otras dudas las decide el dueño.
+        const night = (t) => minutesOf(t) < 7 * 60;
+        const discarded = p.times.filter((t) => !free.includes(t));
+        if (free.length === 1 && discarded.every(night)) {
+          d.time = free[0];
+        } else if (free.length >= 1) {
+          // "a las 4" sin decir mañana o tarde, y las dos están libres: que el dueño elija.
+          d.choices = free;
+          d.choiceLabel = '¿A qué hora?';
+        } else {
+          const gap = (t, list) => Math.min(...list.map((w) => Math.abs(minutesOf(t) - minutesOf(w))));
+          const asked = slots.length ? [...p.times].sort((x, y) => gap(x, slots) - gap(y, slots))[0] : p.times[0];
+          d.choices = [...slots].sort((x, y) => gap(x, p.times) - gap(y, p.times)).slice(0, 4).sort();
+          d.choiceLabel = 'Horas libres más cercanas:';
+          d.problem = slots.length
+            ? `${fmtTime(asked, b).startsWith('1:') ? 'La' : 'Las'} ${fmtTime(asked, b)} no está disponible ese día.`
+            : 'No quedan horas libres ese día para ese servicio.';
+        }
+      } catch (err) {
+        if (mine !== turn || closed) return;
+        d.problem = err.message;
+      }
+    }
+    if (mine !== turn || closed) return;
+    draft = d;
+    showSummary();
+  }
+
+  function showSummary() {
+    const d = draft;
+    const svc = services.find((s) => s.id === d.serviceId);
+    const row = (label, value, ok, fallback = 'No lo entendí') =>
+      `<div class="vs-row ${ok ? 'ok' : 'miss'}"><span>${label}</span><b>${esc(ok ? value : fallback)}</b></div>`;
+    let timeFallback = 'No lo entendí';
+    if (d.choices.length) timeFallback = d.problem ? 'No disponible' : 'Elige abajo';
+    else if (d.wanted.length) timeFallback = `${d.wanted.map((t) => fmtTime(t, b)).join(' o ')} · sin comprobar`;
+    const complete = d.name.length >= 2 && svc && d.date && d.time;
+    body.innerHTML = `
+      <p class="voice-heard">«${esc(d.text)}»</p>
+      <div class="vs">
+        ${row('Cliente', d.name, d.name.length >= 2)}
+        ${row('Servicio', svc ? `${svc.name} · ${duration(svc.duration)}` : '', !!svc)}
+        ${row('Día', d.date ? titleDate(d.date) : '', !!d.date)}
+        ${row('Hora', d.time ? fmtTime(d.time, b) : '', !!d.time, timeFallback)}
+        ${d.phone ? row('Celular', d.phone, true) : ''}
+      </div>
+      ${d.problem ? `<div class="error-msg" style="margin:12px 0 0">${esc(d.problem)}</div>` : ''}
+      ${d.choices.length ? `<p class="small muted" style="margin:10px 0 6px">${esc(d.choiceLabel)}</p><div class="slots" id="voice-choices"></div>` : ''}
+      <p class="voice-confirm" id="voice-confirm">${complete ? 'Di <b>«sí»</b> para guardarla o <b>«no»</b> para cancelar.' : 'Completa lo que falta con «Corregir», o díctala de nuevo.'}</p>
+      <div class="actions voice-actions">
+        <button type="button" class="pill-btn" data-listen>${AG_ICON.mic} Repetir</button>
+        <button type="button" class="pill-btn" data-fix>Corregir</button>
+        <button type="button" class="btn" data-save ${complete ? '' : 'disabled'}>Guardar cita</button>
+      </div>`;
+    // Las horas se ponen con el DOM (no con HTML armado a mano).
+    const box = body.querySelector('#voice-choices');
+    for (const t of d.choices) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'slot';
+      btn.dataset.alt = t;
+      btn.textContent = fmtTime(t, b);
+      box.append(btn);
+    }
+    if (complete) listenForYesNo();
+  }
+
+  // Confirmación con la voz: las manos pueden seguir ocupadas.
+  async function listenForYesNo() {
+    if (!Recognition) return;
+    const line = body.querySelector('#voice-confirm');
+    for (let tries = 0; tries < 3; tries++) {
+      try {
+        const heard = await listen({ onStart: () => line.classList.add('on') });
+        line.classList.remove('on');
+        if (heard === null) return; // otra acción tomó el control
+        const answer = yesNo(heard);
+        if (answer === 'yes') return save();
+        if (answer === 'no') return close();
+        if (heard) line.innerHTML = `No te entendí («${esc(heard)}»). Di <b>«sí»</b> o <b>«no»</b>, o usa los botones.`;
+      } catch {
+        if (!closed) line.textContent = 'Toca «Guardar cita» para confirmar.';
+        return;
+      }
+    }
+    if (!closed && body.contains(line)) line.textContent = 'Toca «Guardar cita» para confirmar.';
+  }
+
+  async function save() {
+    if (saving || !draft?.time) return;
+    saving = true;
+    cancelPending();
+    const d = draft;
+    const btn = body.querySelector('[data-save]');
+    if (btn) btn.disabled = true;
+    try {
+      await api('/api/my/appointments', {
+        method: 'POST',
+        body: { serviceId: d.serviceId, date: d.date, time: d.time, name: d.name, phone: d.phone, note: '' },
+      });
+      toast(`Cita de ${d.name} guardada`);
+      state.date = d.date;
+      if (!closed) close();
+      renderTab();
+    } catch (err) {
+      saving = false;
+      if (closed || draft !== d) return toast(err.message, 'err');
+      if (btn) btn.disabled = false;
+      toast(err.message, 'err');
+      // Celular mal entendido u hora ocupada justo ahora: se corrige en el formulario.
+      if (err.status === 400 || err.status === 409) fix();
+    }
+  }
+
+  function fix() {
+    const d = draft ?? { wanted: [] };
+    close();
+    const time = d.time ?? (d.wanted?.length === 1 ? d.wanted[0] : undefined);
+    openAddAppointment({ serviceId: d.serviceId, date: d.date, time, name: d.name, phone: d.phone });
+  }
+
+  modal.addEventListener('click', (e) => {
+    if (e.target === modal || e.target.closest('[data-close]')) return close();
+    if (saving) return; // mientras se guarda no se cambia nada
+    if (e.target.closest('[data-listen]')) return listenForAppointment();
+    if (e.target.closest('[data-fix]')) return fix();
+    if (e.target.closest('[data-save]')) return save();
+    const alt = e.target.closest('[data-alt]');
+    if (alt && draft && isHHMM(alt.dataset.alt)) {
+      cancelPending();
+      draft = { ...draft, time: alt.dataset.alt, choices: [], problem: '' };
+      showSummary();
+    }
+  });
+  modal.querySelector('#voice-type').onsubmit = (e) => {
+    e.preventDefault();
+    if (saving) return;
+    const text = e.target.text.value.trim();
+    if (!text) return;
+    e.target.text.value = '';
+    understand(text);
+  };
+
+  // Empieza a escuchar de una vez: el toque en «Dictar cita» ya cuenta como gesto del usuario.
+  listenForAppointment();
 }
 
 // ---------- Servicios ----------
