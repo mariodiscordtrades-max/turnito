@@ -986,6 +986,8 @@ function serviceRow(s) {
         <button class="btn btn-sm" type="submit">${s.id ? 'Guardar' : 'Agregar'}</button>
         ${s.id ? '<button class="btn btn-danger btn-sm" type="button" data-del>Eliminar</button>' : ''}
       </div>
+      <textarea name="description" class="svc-desc" rows="2" maxlength="300" aria-label="Descripción del servicio"
+        placeholder="Descripción (opcional): qué incluye, cuánto dura el resultado, para quién es…">${esc(s.description ?? '')}</textarea>
     </form>`;
 }
 
@@ -1007,6 +1009,7 @@ async function renderServices(el, ticket) {
       duration: Number(form.duration.value),
       price: form.price.value === '' ? NaN : Number(form.price.value),
       active: id ? form.active.checked : true,
+      description: form.elements.description.value,
     };
     if (Number.isNaN(body.price)) return toast('Escribe el precio', 'err');
     try {

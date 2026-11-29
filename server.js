@@ -315,7 +315,7 @@ function publicBusiness(b) {
 
 const publicPhoto = (g) => ({ id: g.id, url: g.url, width: g.width, height: g.height, caption: g.caption });
 
-const publicService = (s) => ({ id: s.id, name: s.name, duration: s.duration_min, price: s.price, active: !!s.active });
+const publicService = (s) => ({ id: s.id, name: s.name, description: s.description ?? '', duration: s.duration_min, price: s.price, active: !!s.active });
 
 async function getBusinessBySlug(q, slug) {
   return (await one(q, 'SELECT * FROM businesses WHERE slug = $1', [String(slug)])) ?? fail(404, 'No encontramos este negocio');
@@ -888,6 +888,8 @@ function serviceInput(body) {
     duration,
     price: Math.round(price * 100) / 100,
     active: body.active === false ? 0 : 1,
+    // Sin el campo (panel viejo en caché) se conserva la descripción que ya tenía.
+    description: body.description === undefined ? null : text(body.description, { field: 'La descripción del servicio', max: 300 }),
   };
 }
 
@@ -896,9 +898,11 @@ app.post('/api/my/services', requireBusiness, async (req, res) => {
   const s = serviceInput(req.body);
   const row = await req.tx(async (q) => {
     await lockBiz(q, req.biz.id);
-    const r = await one(q, 'INSERT INTO services (business_id, name, duration_min, price, active) VALUES ($1, $2, $3, $4, $5) RETURNING *', [
-      req.biz.id, s.name, s.duration, s.price, s.active,
-    ]);
+    const r = await one(
+      q,
+      'INSERT INTO services (business_id, name, duration_min, price, active, description) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *',
+      [req.biz.id, s.name, s.duration, s.price, s.active, s.description ?? ''],
+    );
     await refreshSearch(q, req.biz.id);
     return r;
   });
@@ -911,9 +915,9 @@ app.put('/api/my/services/:id', requireBusiness, async (req, res) => {
     await lockBiz(q, req.biz.id);
     const r = await one(
       q,
-      `UPDATE services SET name = $1, duration_min = $2, price = $3, active = $4
+      `UPDATE services SET name = $1, duration_min = $2, price = $3, active = $4, description = COALESCE($7, description)
        WHERE id = $5 AND business_id = $6 AND deleted = 0 RETURNING *`,
-      [s.name, s.duration, s.price, s.active, toId(req.params.id), req.biz.id],
+      [s.name, s.duration, s.price, s.active, toId(req.params.id), req.biz.id, s.description],
     );
     if (!r) fail(404, 'Servicio no encontrado');
     await refreshSearch(q, req.biz.id);

@@ -639,3 +639,7 @@ h3 { font-weight: 700; letter-spacing: -0.02em; }
 @media (prefers-reduced-motion: reduce) {
   .voice-mic.on::before, .voice-mic.on::after { animation: none; opacity: 0.5; }
 }
+
+/* Descripción de cada servicio */
+.svc-row .svc-desc { grid-column: 1 / -1; min-height: 0; resize: vertical; font-size: 0.92rem; padding: 9px 14px; }
+.svc-desc-text { display: block; margin-top: 3px; font-size: 0.86rem; color: var(--muted); font-weight: 400; line-height: 1.4; }

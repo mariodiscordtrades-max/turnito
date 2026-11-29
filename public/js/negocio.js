@@ -104,7 +104,7 @@ function render(hours) {
                 .map(
                   (s, i) => `
           <button type="button" class="svc reveal" style="--i:${i}" data-id="${s.id}">
-            <div><div class="svc-name">${esc(s.name)}</div><div class="muted small">${duration(s.duration)}</div></div>
+            <div><div class="svc-name">${esc(s.name)}</div><div class="muted small">${duration(s.duration)}</div>${s.description ? `<span class="svc-desc-text">${esc(s.description)}</span>` : ""}</div>
             <div class="svc-right"><div class="svc-price">${priceHtml(s.price, b, { block: true })}</div><div class="small" style="color:var(--brand)">Agendar</div></div>
           </button>`,
                 )
