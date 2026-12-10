@@ -80,12 +80,9 @@ function phoneOnScroll() {
   let shown = 0;
   let target = 0;
   let frame = 0;
-  // Con "reducir movimiento" el teléfono no gira ni se desplaza; solo cambia la pantalla al bajar.
-  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
   const paint = (p) => {
-    const move = still ? 1 : p;
-    art.style.setProperty('--p', move.toFixed(3));
-    phone.style.setProperty('--p', move.toFixed(3));
+    art.style.setProperty('--p', p.toFixed(3));
+    phone.style.setProperty('--p', p.toFixed(3));
     const chosen = p > 0.28;
     const booked = p > 0.62;
     pick.classList.toggle('on', chosen);
@@ -103,7 +100,7 @@ function phoneOnScroll() {
     target = Math.min(1, Math.max(0, (scrollY - start) / (vh * 0.55)));
   };
   const tick = () => {
-    shown = still ? target : shown + (target - shown) * 0.14;
+    shown += (target - shown) * 0.14;
     if (Math.abs(target - shown) < 0.002) shown = target;
     paint(shown);
     frame = shown === target ? 0 : requestAnimationFrame(tick);

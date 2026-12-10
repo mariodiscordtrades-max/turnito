@@ -381,11 +381,13 @@ input:focus, select:focus, textarea:focus { border-color: var(--noche); box-shad
   .foot-row { flex-direction: column; }
 }
 
+/* Con "reducir movimiento" se calman los efectos al pasar el ratón, pero la portada (teléfono 3D,
+   sello que gira, franja y tarjetas flotando) se anima igual: es parte de la marca (pedido del dueño). */
 @media (prefers-reduced-motion: reduce) {
-  .marquee-track, .stamp svg { animation: none; }
-  .phone { animation: fadeIn 0.6s ease forwards; }
-  .home .hero h1 .under path { animation: none; stroke-dashoffset: 0; }
   .home .step:hover, .biz-card:hover, .pub .svc:hover { transform: none; }
+  .home .float-card { animation: float 6s ease-in-out infinite; }
+  .home .fw-2 .float-card { animation-delay: -2s; }
+  .home .fw-3 .float-card { animation-delay: -4s; }
 }
 
 /* Portada del negocio con marco de tinta */
