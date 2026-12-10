@@ -687,3 +687,14 @@ h3 { font-weight: 700; letter-spacing: -0.02em; }
 .staff-row .check input { width: auto; margin: 0; }
 .staff-all { justify-self: start; }
 .field-row[hidden], .bk-hours[hidden], .staff-svcs[hidden], .rate-manual[hidden] { display: none !important; }
+
+/* ---------- Dictado: asistente que pregunta ---------- */
+.voice-talk { position: absolute; top: 14px; right: 58px; box-shadow: none; background: var(--sand-1); font-size: 1rem; }
+.vs-row.asking { background: var(--brand-soft); }
+.vs-row.asking b { color: var(--brand); }
+.voice-ask { font-size: 1.05rem; font-weight: 650; color: var(--plum); }
+.voice-done { display: flex; align-items: center; gap: 14px; margin: 18px 0 6px; padding: 14px 16px; border-radius: 16px; background: #e3f7f3; }
+.voice-done > div { display: grid; gap: 2px; }
+.voice-done-check { flex: 0 0 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; background: var(--ok); color: #fff; }
+.voice-done-check .ico { width: 22px; height: 22px; }
+.voice-err { display: block; margin-top: 6px; font-size: 0.82rem; font-weight: 500; color: var(--muted); }

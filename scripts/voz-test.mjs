@@ -1,5 +1,5 @@
 // Pruebas del intérprete de citas por voz (public/js/voz.js). Uso: node scripts/voz-test.mjs
-import { parseVoice, yesNo } from '../public/js/voz.js';
+import { parseVoice, yesNo, answerName, pickChoice, spokenTime } from '../public/js/voz.js';
 
 const services = [
   { id: 1, name: 'Corte de caballero' },
@@ -55,6 +55,33 @@ for (const [text, want] of cases) {
 }
 for (const [t, want] of [['sí', 'yes'], ['Sí, guárdala', 'yes'], ['dale', 'yes'], ['no, cancela', 'no'], ['mmm', null], ['listo', 'yes'], ['sí, espera', null], ['no sé', null], ['mejor no', 'no'], ['sí, a las cinco', null], ['sí, por favor', 'yes']]) {
   if (yesNo(t) !== want) { fails++; console.log(`✘ yesNo("${t}") → ${yesNo(t)}`); }
+}
+// Horas relativas (son las 15:47)
+for (const [text, want] of [
+  ['Carlos quiere corte de caballero en una hora', { name: 'Carlos', date: today, times: ['17:00'] }],
+  ['José perfilado de barba ahorita', { name: 'José', serviceId: 3, date: today, times: ['16:00'] }],
+  ['Ana cejas en media hora', { name: 'Ana', date: today, times: ['16:30'] }],
+  ['Luis Gómez corte dentro de 20 minutos', { name: 'Luis Gómez', times: ['16:15'] }],
+  ['Pedro corte en hora y media', { times: ['17:30'] }],
+  ['Rosa tinte mañana a las 5', { name: 'Rosa', date: '2026-11-30', times: ['05:00', '17:00'] }],
+]) {
+  const got = parseVoice(text, { services, today, nowMin: 15 * 60 + 47 });
+  const bad = Object.entries(want).filter(([k, v]) => JSON.stringify(got[k]) !== JSON.stringify(v));
+  if (bad.length) { fails++; console.log(`✘ "${text}"`, bad.map(([k]) => `${k}: ${JSON.stringify(got[k])}`).join(', ')); }
+  else console.log(`✔ ${text}`);
+}
+// Respuestas cortas a las preguntas del asistente
+const choices = ['15:30', '16:30', '17:00'];
+const pick = (t) => pickChoice(t, choices);
+for (const [fn, input, want] of [
+  [answerName, 'Carlos Pérez', 'Carlos Pérez'], [answerName, 'se llama María José', 'María José'], [answerName, 'el señor Rodríguez', 'Rodríguez'],
+  [pick, 'la primera', '15:30'], [pick, 'la última', '17:00'], [pick, 'a las cinco', '17:00'], [pick, 'cuatro y media', '16:30'], [pick, 'mmm', null],
+  [(t) => pickChoice(t, ['04:00', '16:00']), 'de la tarde', '16:00'],
+  [spokenTime, '16:30', 'las 4 y media de la tarde'], [spokenTime, '13:15', 'la 1 y cuarto de la tarde'], [spokenTime, '12:00', 'las 12 del mediodía'],
+  [yesNo, 'otra', 'yes'],
+]) {
+  const got = fn(input);
+  if (got !== want) { fails++; console.log(`✘ "${input}" → ${JSON.stringify(got)}, esperado ${JSON.stringify(want)}`); }
 }
 console.log(fails ? `\n${fails} prueba(s) fallaron` : '\nTodo bien');
 process.exit(fails ? 1 : 0);

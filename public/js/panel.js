@@ -2,7 +2,7 @@ import {
   $, $$, api, esc, money, bs, priceHtml, fmtTime, since, parseDecimal, duration, longDate, titleDate, todayIn, addDays, WEEKDAYS,
   waLink, toast, params, countUp, avatarHtml, coverHtml, compressImage, uploadImage,
 } from './common.js';
-import { parseVoice, yesNo } from './voz.js';
+import { parseVoice, yesNo, answerName, pickChoice, spokenTime } from './voz.js';
 
 const app = $('#app');
 const state = { user: null, biz: null, config: null, tab: params.get('tab') || 'agenda', date: null, staff: [], staffFilter: null };
@@ -821,6 +821,7 @@ function openVoiceAppointment() {
   modal.innerHTML = `
     <div class="card modal-card voice-card" role="dialog" aria-modal="true" aria-labelledby="voice-title">
       <button type="button" class="icon-btn voice-x" data-close aria-label="Cerrar">✕</button>
+      <button type="button" class="icon-btn voice-talk" data-talk aria-label="Leer en voz alta"></button>
       <h3 id="voice-title" style="margin:0">Dictar cita</h3>
       <div id="voice-body"></div>
       <form id="voice-type" class="voice-type" novalidate>
@@ -842,6 +843,7 @@ function openVoiceAppointment() {
 
   function cancelPending() {
     turn++;
+    if ('speechSynthesis' in window) window.speechSynthesis.cancel();
     if (rec) {
       try { rec.abort(); } catch { /* ya estaba detenido */ }
       rec = null;
@@ -922,6 +924,8 @@ function openVoiceAppointment() {
   }
 
   async function listenForAppointment() {
+    asking = null;
+    draft = null;
     if (!Recognition) {
       cancelPending();
       return showListening('Este navegador no reconoce la voz. Usa Chrome, o escribe la cita abajo.');
@@ -939,83 +943,274 @@ function openVoiceAppointment() {
       });
       if (text === null) return; // otra acción tomó el control
       if (!text) return showListening('No te oí. Toca el micrófono e inténtalo otra vez.');
-      await understand(text);
+      understand(text);
     } catch (err) {
       if (!closed) showListening(err.message);
     }
   }
 
-  // ----- Pantalla 2: lo que entendimos -----
-  async function understand(text) {
-    cancelPending();
-    const mine = turn;
-    const team = activeStaff();
-    const p = parseVoice(text, { services, today, staff: team });
+  // ----- Voz del asistente: lee la cita y pregunta lo que falta en voz alta -----
+  const TALK_KEY = 'turnito:voz-habla';
+  const canTalk = 'speechSynthesis' in window;
+  let talk = canTalk && localStorage.getItem(TALK_KEY) !== '0';
+  const talkBtn = modal.querySelector('[data-talk]');
+  const paintTalk = () => {
+    talkBtn.hidden = !canTalk;
+    talkBtn.textContent = talk ? '🔊' : '🔇';
+    talkBtn.setAttribute('aria-pressed', String(talk));
+    talkBtn.title = talk ? 'Te leo y te pregunto en voz alta (toca para silenciar)' : 'Sin voz (toca para que te lea en voz alta)';
+  };
+  paintTalk();
+
+  /** Dice un texto en voz alta y espera a que termine (no se escucha mientras habla). */
+  function speak(text, mine) {
+    if (!talk || closed || mine !== turn) return Promise.resolve();
+    return new Promise((resolve) => {
+      const synth = window.speechSynthesis;
+      synth.cancel();
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = lang;
+      const voices = synth.getVoices();
+      u.voice = voices.find((v) => v.lang === lang) || voices.find((v) => /^es/i.test(v.lang)) || null;
+      u.rate = 1.05;
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        setTimeout(resolve, 250); // que el micrófono no recoja el final de la frase
+      };
+      u.onend = finish;
+      u.onerror = finish;
+      setTimeout(finish, 2000 + text.length * 90); // algunos navegadores no avisan cuando termina
+      synth.speak(u);
+    });
+  }
+  const hush = () => canTalk && window.speechSynthesis.cancel();
+
+  // ----- Pantalla 2: lo que entendimos, y lo que falta -----
+  const team = activeStaff();
+  const now = () => minutesNow(b.tz);
+  const parse = (text) => parseVoice(text, { services, today, staff: team, nowMin: now() });
+  let asking = null; // dato que se está preguntando ('name', 'service', 'date', 'time', 'choice', 'retry', 'confirm', 'next')
+
+  /** Primer intento: todo lo que se dijo de una vez. */
+  function understand(text) {
+    const p = parse(text);
     // "con Pedro" solo vale si Pedro hace ese servicio.
     const staffId = p.staffId && (!p.serviceId || staffDoes(team.find((s) => s.id === p.staffId), p.serviceId)) ? p.staffId : null;
-    const d = { text, name: p.name, serviceId: p.serviceId, date: p.date, time: null, phone: p.phone, staffId, wanted: p.times, choices: [], choiceLabel: '', problem: '' };
-    body.innerHTML = '<div class="spinner"></div>';
-
-    if (d.date && d.date < today) {
-      d.problem = 'Ese día ya pasó.';
-    } else if (d.serviceId && d.date && p.times.length) {
-      try {
-        const res = await api(`/api/my/slots?service=${d.serviceId}&date=${d.date}${d.staffId ? `&staff=${d.staffId}` : ''}`);
-        if (mine !== turn || closed) return;
-        const slots = res.slots.filter(isHHMM);
-        const free = p.times.filter((t) => slots.includes(t));
-        // Con "a las 4" se descarta sola la opción de madrugada (04:00); otras dudas las decide el dueño.
-        const night = (t) => minutesOf(t) < 7 * 60;
-        const discarded = p.times.filter((t) => !free.includes(t));
-        if (free.length === 1 && discarded.every(night)) {
-          d.time = free[0];
-        } else if (free.length >= 1) {
-          // "a las 4" sin decir mañana o tarde, y las dos están libres: que el dueño elija.
-          d.choices = free;
-          d.choiceLabel = '¿A qué hora?';
-        } else {
-          const gap = (t, list) => Math.min(...list.map((w) => Math.abs(minutesOf(t) - minutesOf(w))));
-          const asked = slots.length ? [...p.times].sort((x, y) => gap(x, slots) - gap(y, slots))[0] : p.times[0];
-          d.choices = [...slots].sort((x, y) => gap(x, p.times) - gap(y, p.times)).slice(0, 4).sort();
-          d.choiceLabel = 'Horas libres más cercanas:';
-          d.problem = slots.length
-            ? `${fmtTime(asked, b).startsWith('1:') ? 'La' : 'Las'} ${fmtTime(asked, b)} no está disponible ese día.`
-            : 'No quedan horas libres ese día para ese servicio.';
-        }
-      } catch (err) {
-        if (mine !== turn || closed) return;
-        d.problem = err.message;
-      }
-    }
-    if (mine !== turn || closed) return;
-    draft = d;
-    showSummary();
+    draft = {
+      heard: [text], name: p.name, serviceId: p.serviceId, date: p.date, phone: p.phone, staffId,
+      wanted: p.times, time: null, choices: [], problem: '', checked: false, tries: {},
+    };
+    converse();
   }
 
-  function showSummary() {
+  const missingOf = (d) => (d.name.trim().length < 2 ? 'name' : !d.serviceId ? 'service' : !d.date ? 'date' : !d.wanted.length && !d.time ? 'time' : null);
+  const serviceList = () => {
+    const names = services.slice(0, 4).map((s) => s.name);
+    return services.length > 4 ? `${names.join(', ')}, u otro` : names.length > 1 ? `${names.slice(0, -1).join(', ')} o ${names.at(-1)}` : names[0];
+  };
+  const QUESTIONS = {
+    name: '¿A nombre de quién?',
+    service: () => `¿Qué servicio? ${serviceList()}.`,
+    date: '¿Para qué día?',
+    time: '¿A qué hora?',
+  };
+  const spokenDay = (date) => (date === today ? 'hoy' : date === addDays(today, 1) ? 'mañana' : `el ${longDate(date)}`);
+  const choiceQuestion = (d) => {
+    const list = d.choices.map(spokenTime);
+    const options = list.length > 1 ? `${list.slice(0, -1).join(', ')} o ${list.at(-1)}` : list[0];
+    return d.problem ? `${d.problem} Tengo ${options}. ¿Cuál prefieres?` : `¿A ${options}?`;
+  };
+
+  /** Decide el siguiente paso: preguntar lo que falta, comprobar la hora o pedir confirmación. */
+  async function converse() {
+    cancelPending();
+    const mine = turn;
+    const d = draft;
+    const missing = missingOf(d);
+    if (missing) {
+      d.tries[missing] = (d.tries[missing] ?? 0) + 1;
+      if (d.tries[missing] > 2) return showSummary(); // ya se preguntó dos veces: mejor corregir a mano
+      const q = typeof QUESTIONS[missing] === 'function' ? QUESTIONS[missing]() : QUESTIONS[missing];
+      const lead = d.lead ?? '';
+      d.lead = '';
+      return ask(missing, `${lead}${d.tries[missing] > 1 && !lead ? 'No te entendí. ' : ''}${q}`, mine);
+    }
+    if (!d.checked) {
+      body.innerHTML = '<div class="spinner"></div>';
+      await check(d, mine);
+      if (mine !== turn || closed) return;
+      if (missingOf(d)) return converse(); // p. ej. el día ya pasó
+    }
+    if (d.time) return confirm(mine);
+    const kind = d.choices.length ? 'choice' : 'retry';
+    d.tries[kind] = (d.tries[kind] ?? 0) + 1;
+    if (d.tries[kind] > 2) return showSummary();
+    return ask(kind, kind === 'choice' ? choiceQuestion(d) : `${d.problem} ¿Qué otro día u hora?`, mine);
+  }
+
+  /** Comprueba en la agenda si la hora pedida está libre (o cuáles hay cerca). */
+  async function check(d, mine) {
+    d.checked = true;
+    d.time = null;
+    d.choices = [];
+    d.problem = '';
+    if (d.date < today) {
+      d.date = null;
+      d.lead = 'Ese día ya pasó. ';
+      return;
+    }
+    try {
+      const res = await api(`/api/my/slots?service=${d.serviceId}&date=${d.date}${d.staffId ? `&staff=${d.staffId}` : ''}`);
+      if (mine !== turn || closed) return;
+      const slots = res.slots.filter(isHHMM);
+      const free = d.wanted.filter((t) => slots.includes(t));
+      // Con "a las 4" se descarta sola la opción de madrugada (04:00); otras dudas se preguntan.
+      const night = (t) => minutesOf(t) < 7 * 60;
+      const discarded = d.wanted.filter((t) => !free.includes(t));
+      if (free.length === 1 && discarded.every(night)) d.time = free[0];
+      else if (free.length >= 1) d.choices = free;
+      else if (slots.length) {
+        const gap = (t, list) => Math.min(...list.map((w) => Math.abs(minutesOf(t) - minutesOf(w))));
+        const asked = [...d.wanted].sort((x, y) => gap(x, slots) - gap(y, slots))[0];
+        d.choices = [...slots].sort((x, y) => gap(x, d.wanted) - gap(y, d.wanted)).slice(0, 3).sort();
+        d.problem = `${spokenTime(asked).replace(/^l/, 'L')} no está libre ${spokenDay(d.date)}.`;
+      } else {
+        d.problem = `No quedan horas libres ${spokenDay(d.date)} para ese servicio.`;
+      }
+    } catch (err) {
+      d.problem = err.message;
+    }
+  }
+
+  /** Pregunta en voz alta, escucha la respuesta y la aplica. Sin micrófono, espera la respuesta escrita. */
+  async function ask(field, question, mine) {
+    asking = field;
+    showSummary(question);
+    await speak(question, mine);
+    if (mine !== turn || closed || !Recognition) return;
+    const line = body.querySelector('#voice-q');
+    let heard;
+    try {
+      heard = await listen({
+        onStart: () => line?.classList.add('on'),
+        onPartial: (t) => line && (line.textContent = `«${t}»`),
+      });
+    } catch (err) {
+      // Sin micrófono se puede seguir respondiendo por escrito.
+      if (!closed && line) line.innerHTML = `${esc(question)}<small class="voice-err">${esc(err.message)} Puedes escribir la respuesta abajo.</small>`;
+      return;
+    }
+    if (heard === null) return; // otra acción tomó el control
+    if (!heard) return field === 'confirm' || field === 'next' ? waitButtons(field) : converse();
+    if (field === 'confirm') return onConfirm(heard);
+    if (field === 'next') return onNext(heard);
+    answer(field, heard);
+  }
+
+  /** Aplica una respuesta: lo que se preguntó y cualquier otro dato que venga ("mañana a las 5"). */
+  function answer(field, text) {
+    asking = null;
+    const d = draft;
+    d.heard.push(text);
+    const p = parse(text);
+    const changed = () => {
+      d.checked = false;
+      d.time = null;
+    };
+    if (field === 'name') d.name = answerName(text) || d.name;
+    else if (!d.name && p.name) d.name = p.name;
+    if (field === 'change' && /\ba nombre de\b|\bse llama\b/i.test(text) && p.name) d.name = p.name;
+    if (p.serviceId && p.serviceId !== d.serviceId) {
+      d.serviceId = p.serviceId;
+      changed();
+    }
+    if (p.date && p.date !== d.date) {
+      d.date = p.date;
+      changed();
+    }
+    if (p.staffId && p.staffId !== d.staffId) {
+      d.staffId = p.staffId;
+      changed();
+    }
+    if (p.phone) d.phone = p.phone;
+    let times = p.times;
+    // "cinco y media" sin "a las" cuando se preguntó la hora.
+    if (!times.length && (field === 'time' || field === 'retry')) times = parse(`a las ${text}`).times;
+    if (field === 'choice') {
+      // "la primera", "la de las 5", "en la tarde"…
+      const pick = pickChoice(text, d.choices);
+      if (pick) {
+        d.time = pick;
+        d.choices = [];
+        d.problem = '';
+        return converse();
+      }
+    }
+    if (times.length) {
+      d.wanted = times;
+      changed();
+    }
+    converse();
+  }
+
+  // ----- Confirmar con la voz: las manos pueden seguir ocupadas -----
+  async function confirm(mine) {
     const d = draft;
     const svc = services.find((s) => s.id === d.serviceId);
-    const row = (label, value, ok, fallback = 'No lo entendí') =>
-      `<div class="vs-row ${ok ? 'ok' : 'miss'}"><span>${label}</span><b>${esc(ok ? value : fallback)}</b></div>`;
-    let timeFallback = 'No lo entendí';
-    if (d.choices.length) timeFallback = d.problem ? 'No disponible' : 'Elige abajo';
-    else if (d.wanted.length) timeFallback = `${d.wanted.map((t) => fmtTime(t, b)).join(' o ')} · sin comprobar`;
-    const complete = d.name.length >= 2 && svc && d.date && d.time;
+    const who = team.find((s) => s.id === d.staffId)?.name;
+    const said = `${d.name}, ${svc.name}${who ? ` con ${who}` : ''}, ${spokenDay(d.date)} a ${spokenTime(d.time)}. ¿La guardo?`;
+    return ask('confirm', said, mine);
+  }
+
+  function onConfirm(heard) {
+    const reply = yesNo(heard);
+    if (reply === 'yes') return save();
+    if (reply === 'no') {
+      hush();
+      return close();
+    }
+    // "no, mejor a las 5", "cámbiala para el viernes": se corrige y se vuelve a confirmar.
+    const p = parse(heard);
+    if (p.times.length || p.date || p.serviceId || p.staffId) return answer('change', heard);
+    const line = body.querySelector('#voice-q');
+    draft.tries.confirm = (draft.tries.confirm ?? 0) + 1;
+    if (draft.tries.confirm > 2) return waitButtons('confirm');
+    if (line) line.innerHTML = `No te entendí («${esc(heard)}»). Di <b>«sí»</b> o <b>«no»</b>.`;
+    const mine = turn;
+    setTimeout(() => mine === turn && !closed && ask('confirm', 'Di sí o no.', mine), 900);
+  }
+
+  function waitButtons(field) {
+    const line = body.querySelector('#voice-q');
+    if (line) line.textContent = field === 'next' ? 'Toca «Dictar otra» o «Cerrar».' : 'Toca «Guardar cita» para confirmar, o «Corregir».';
+  }
+
+  function showSummary(question = '') {
+    const d = draft;
+    const svc = services.find((s) => s.id === d.serviceId);
+    const row = (key, label, value, ok) =>
+      `<div class="vs-row ${ok ? 'ok' : 'miss'} ${asking === key ? 'asking' : ''}"><span>${label}</span><b>${esc(ok ? value : asking === key ? 'Te pregunto…' : 'Falta')}</b></div>`;
+    let timeText = d.time ? fmtTime(d.time, b) : '';
+    if (!d.time && d.wanted.length) timeText = `${d.wanted.map((t) => fmtTime(t, b)).join(' o ')}${d.checked ? '' : ' · sin comprobar'}`;
+    const complete = d.name.trim().length >= 2 && svc && d.date && d.time;
     body.innerHTML = `
-      <p class="voice-heard">«${esc(d.text)}»</p>
+      <p class="voice-heard">«${esc(d.heard.join(' … '))}»</p>
       <div class="vs">
-        ${row('Cliente', d.name, d.name.length >= 2)}
-        ${row('Servicio', svc ? `${svc.name} · ${duration(svc.duration)}` : '', !!svc)}
-        ${row('Día', d.date ? titleDate(d.date) : '', !!d.date)}
-        ${row('Hora', d.time ? fmtTime(d.time, b) : '', !!d.time, timeFallback)}
-        ${activeStaff().length ? row('Con', activeStaff().find((s) => s.id === d.staffId)?.name ?? 'Quien esté libre', true) : ''}
-        ${d.phone ? row('Celular', d.phone, true) : ''}
+        ${row('name', 'Cliente', d.name, d.name.trim().length >= 2)}
+        ${row('service', 'Servicio', svc ? `${svc.name} · ${duration(svc.duration)}` : '', !!svc)}
+        ${row('date', 'Día', d.date ? titleDate(d.date) : '', !!d.date)}
+        ${row('time', 'Hora', timeText, !!timeText)}
+        ${team.length ? row('staff', 'Con', team.find((s) => s.id === d.staffId)?.name ?? 'Quien esté libre', true) : ''}
+        ${d.phone ? row('phone', 'Celular', d.phone, true) : ''}
       </div>
-      ${d.problem ? `<div class="error-msg" style="margin:12px 0 0">${esc(d.problem)}</div>` : ''}
-      ${d.choices.length ? `<p class="small muted" style="margin:10px 0 6px">${esc(d.choiceLabel)}</p><div class="slots" id="voice-choices"></div>` : ''}
-      <p class="voice-confirm" id="voice-confirm">${complete ? 'Di <b>«sí»</b> para guardarla o <b>«no»</b> para cancelar.' : 'Completa lo que falta con «Corregir», o díctala de nuevo.'}</p>
+      ${d.choices.length ? '<div class="slots" id="voice-choices" style="margin-top:12px"></div>' : ''}
+      <p class="voice-confirm ${question ? 'voice-ask' : ''}" id="voice-q">${
+        question ? esc(question) : complete ? 'Toca «Guardar cita» para confirmar.' : 'Completa lo que falta con «Corregir», o díctala de nuevo.'
+      }</p>
       <div class="actions voice-actions">
-        <button type="button" class="pill-btn" data-listen>${AG_ICON.mic} Repetir</button>
+        <button type="button" class="pill-btn" data-listen>${AG_ICON.mic} Empezar de nuevo</button>
         <button type="button" class="pill-btn" data-fix>Corregir</button>
         <button type="button" class="btn" data-save ${complete ? '' : 'disabled'}>Guardar cita</button>
       </div>`;
@@ -1029,28 +1224,6 @@ function openVoiceAppointment() {
       btn.textContent = fmtTime(t, b);
       box.append(btn);
     }
-    if (complete) listenForYesNo();
-  }
-
-  // Confirmación con la voz: las manos pueden seguir ocupadas.
-  async function listenForYesNo() {
-    if (!Recognition) return;
-    const line = body.querySelector('#voice-confirm');
-    for (let tries = 0; tries < 3; tries++) {
-      try {
-        const heard = await listen({ onStart: () => line.classList.add('on') });
-        line.classList.remove('on');
-        if (heard === null) return; // otra acción tomó el control
-        const answer = yesNo(heard);
-        if (answer === 'yes') return save();
-        if (answer === 'no') return close();
-        if (heard) line.innerHTML = `No te entendí («${esc(heard)}»). Di <b>«sí»</b> o <b>«no»</b>, o usa los botones.`;
-      } catch {
-        if (!closed) line.textContent = 'Toca «Guardar cita» para confirmar.';
-        return;
-      }
-    }
-    if (!closed && body.contains(line)) line.textContent = 'Toca «Guardar cita» para confirmar.';
   }
 
   async function save() {
@@ -1065,18 +1238,62 @@ function openVoiceAppointment() {
         method: 'POST',
         body: { serviceId: d.serviceId, date: d.date, time: d.time, name: d.name, phone: d.phone, note: '', staffId: d.staffId },
       });
-      toast(`Cita de ${d.name} guardada`);
+      saving = false;
       state.date = d.date;
-      if (!closed) close();
       renderTab();
+      if (closed) return toast(`Cita de ${d.name} guardada`);
+      showDone(d);
     } catch (err) {
       saving = false;
-      if (closed || draft !== d) return toast(err.message, 'err');
-      if (btn) btn.disabled = false;
       toast(err.message, 'err');
-      // Celular mal entendido u hora ocupada justo ahora: se corrige en el formulario.
-      if (err.status === 400 || err.status === 409) fix();
+      if (closed || draft !== d) return;
+      if (btn) btn.disabled = false;
+      // Hora ocupada justo ahora: se vuelve a comprobar y se ofrecen otras.
+      if (err.status === 409) {
+        d.checked = false;
+        return converse();
+      }
+      if (err.status === 400) fix(); // p. ej. celular mal entendido: se corrige en el formulario
     }
+  }
+
+  // ----- Pantalla 3: guardada; ¿otra? -----
+  function showDone(d) {
+    cancelPending();
+    const mine = turn;
+    asking = 'next';
+    draft = null;
+    body.innerHTML = `
+      <div class="voice-done"><span class="voice-done-check">${ICON.check}</span>
+        <div><b>Cita de ${esc(d.name)} guardada</b><span class="muted small">${esc(titleDate(d.date))} · ${esc(fmtTime(d.time, b))}</span></div></div>
+      <p class="voice-confirm voice-ask" id="voice-q">¿Otra cita? Di «sí» o «no».</p>
+      <div class="actions voice-actions">
+        <button type="button" class="pill-btn" data-close>Cerrar</button>
+        <button type="button" class="btn" data-listen>${AG_ICON.mic} Dictar otra</button>
+      </div>`;
+    (async () => {
+      await speak('Listo, guardada. ¿Otra cita?', mine);
+      if (mine !== turn || closed || !Recognition) return;
+      const line = body.querySelector('#voice-q');
+      try {
+        const heard = await listen({ onStart: () => line?.classList.add('on') });
+        if (heard === null) return;
+        if (!heard) return waitButtons('next');
+        onNext(heard);
+      } catch {
+        waitButtons('next');
+      }
+    })();
+  }
+
+  function onNext(heard) {
+    const reply = yesNo(heard);
+    if (reply === 'yes') return listenForAppointment();
+    if (reply === 'no') return close();
+    // Si de una vez dicta la siguiente cita ("Ana uñas el viernes a las 3"), se toma tal cual.
+    const p = parse(heard);
+    if (p.serviceId || p.times.length || p.date) return understand(heard);
+    waitButtons('next');
   }
 
   function fix() {
@@ -1088,15 +1305,20 @@ function openVoiceAppointment() {
 
   modal.addEventListener('click', (e) => {
     if (e.target === modal || e.target.closest('[data-close]')) return close();
+    if (e.target.closest('[data-talk]')) {
+      talk = !talk;
+      localStorage.setItem(TALK_KEY, talk ? '1' : '0');
+      if (!talk) hush();
+      return paintTalk();
+    }
     if (saving) return; // mientras se guarda no se cambia nada
     if (e.target.closest('[data-listen]')) return listenForAppointment();
     if (e.target.closest('[data-fix]')) return fix();
     if (e.target.closest('[data-save]')) return save();
     const alt = e.target.closest('[data-alt]');
     if (alt && draft && isHHMM(alt.dataset.alt)) {
-      cancelPending();
-      draft = { ...draft, time: alt.dataset.alt, choices: [], problem: '' };
-      showSummary();
+      Object.assign(draft, { time: alt.dataset.alt, choices: [], problem: '' });
+      converse();
     }
   });
   modal.querySelector('#voice-type').onsubmit = (e) => {
@@ -1105,6 +1327,11 @@ function openVoiceAppointment() {
     const text = e.target.text.value.trim();
     if (!text) return;
     e.target.text.value = '';
+    cancelPending();
+    // Lo escrito responde a lo que se estaba preguntando.
+    if (asking === 'confirm') return onConfirm(text);
+    if (asking === 'next') return onNext(text);
+    if (asking && draft) return answer(asking, text);
     understand(text);
   };
 

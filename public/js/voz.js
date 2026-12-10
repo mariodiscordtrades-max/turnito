@@ -301,19 +301,114 @@ export function findName(original, serviceWords = new Set()) {
  * @param {string} text Lo que entendió el reconocimiento de voz.
  * @param {{ services: {id:number,name:string}[], today: string }} ctx
  */
-export function parseVoice(text, { services, today, staff = [] }) {
+export function parseVoice(text, { services, today, staff = [], nowMin = null }) {
   const t0 = wordsToDigits(normalize(text));
   const { phone, rest: t1 } = findPhone(t0);
-  const { times, rest: t2 } = findTime(t1);
+  // "en una hora", "ahorita": hora relativa a este momento (solo si sabemos la hora actual).
+  const rel = nowMin === null ? null : findRelative(t1, nowMin);
+  const serviceWords = new Set(services.flatMap((s) => keywords(s.name)));
+  const { times, rest: t2 } = rel ? { times: [rel.time], rest: rel.rest } : findTime(t1);
   return {
     text,
-    name: findName(text, new Set(services.flatMap((s) => keywords(s.name)))),
+    name: findName(text, serviceWords) || leadingName(text, serviceWords),
     serviceId: findService(t2, services),
-    date: findDate(t2, today),
+    date: findDate(t2, today) ?? (rel ? today : null),
     times,
     phone,
     staffId: findStaff(t0, staff),
   };
+}
+
+/** "Carlos Pérez corte mañana…": nombre al comienzo, sin verbo, hasta la primera palabra que no es nombre. */
+function leadingName(text, serviceWords) {
+  const words = String(text).replace(/[¿?¡!,;.:"“”]/g, ' ').trim().split(/\s+/);
+  const kept = [];
+  for (const w of words) {
+    const plain = normalize(w);
+    if (NOT_NAME.has(plain) || /\d/.test(w) || serviceWords.has(stem(plain)) || kept.length >= 3) break;
+    kept.push(capitalize(w));
+  }
+  return kept.join(' ');
+}
+
+// ---------- Horas relativas ----------
+
+const QTY = { un: 1, una: 1, media: 0.5, dos: 2, tres: 3 };
+/**
+ * "en una hora", "en media hora", "dentro de 20 minutos", "en hora y media", "ahora", "ahorita", "ya mismo".
+ * Devuelve { time: "HH:MM" (redondeada al siguiente cuarto de hora), rest } o null.
+ */
+export function findRelative(t, nowMin) {
+  const toTime = (min) => {
+    const x = Math.ceil(min / 15) * 15;
+    if (x >= 1440) return null;
+    return `${String(Math.floor(x / 60)).padStart(2, '0')}:${String(x % 60).padStart(2, '0')}`;
+  };
+  let m = t.match(/\b(?:en|dentro de)\s+(una|un|media|dos|tres|\d{1,3})\s+(horas?|minutos?|min)(\s+y\s+media)?\b/);
+  if (m) {
+    const n = QTY[m[1]] ?? Number(m[1]);
+    const add = /^h/.test(m[2]) ? n * 60 + (m[3] ? 30 : 0) : n;
+    const time = toTime(nowMin + add);
+    return time ? { time, rest: t.replace(m[0], ' ') } : null;
+  }
+  m = t.match(/\ben\s+hora\s+y\s+media\b/);
+  if (m) return { time: toTime(nowMin + 90), rest: t.replace(m[0], ' ') };
+  m = t.match(/\b(?:ahorita|ahora mismo|ya mismo|de una vez|ahora)\b/);
+  if (m && !/\b(?:a las|a la)\s+\d/.test(t)) {
+    const time = toTime(nowMin);
+    return time ? { time, rest: t.replace(m[0], ' ') } : null;
+  }
+  return null;
+}
+
+// ---------- Respuestas cortas (cuando el asistente pregunta lo que falta) ----------
+
+/** Respuesta a "¿A nombre de quién?": "Carlos Pérez", "se llama Ana", "de Luis". */
+export function answerName(text) {
+  const found = findName(text);
+  if (found) return found;
+  const words = String(text)
+    .replace(/[¿?¡!,;.:"“”]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w && !NOT_NAME.has(normalize(w)) && !/\d/.test(w))
+    .slice(0, 4);
+  return words.map(capitalize).join(' ');
+}
+
+const ORDINALS = { primera: 0, primero: 0, segunda: 1, segundo: 1, tercera: 2, tercero: 2, cuarta: 3, cuarto: 3 };
+/**
+ * Elige una hora de una lista a partir de la respuesta: "a las 5", "la primera", "la última", "en la tarde".
+ * Devuelve la hora "HH:MM" o null.
+ */
+export function pickChoice(text, choices) {
+  if (!choices.length) return null;
+  const t = wordsToDigits(normalize(text));
+  const { times } = findTime(/\d/.test(t) && !/\b(?:a las|a la|las|la)\s+\d/.test(t) ? `a las ${t}` : t);
+  const byTime = choices.filter((c) => times.includes(c));
+  if (byTime.length === 1) return byTime[0];
+  if (/\bultima\b/.test(t)) return choices[choices.length - 1];
+  const ord = Object.keys(ORDINALS).find((w) => new RegExp(String.raw`\b${w}\b`).test(t) && !/\by cuarto\b/.test(t));
+  if (ord && choices[ORDINALS[ord]]) return choices[ORDINALS[ord]];
+  const mins = (c) => Number(c.slice(0, 2)) * 60 + Number(c.slice(3));
+  const part = (t.match(/\b(mañana|tarde|noche|madrugada)\b/) || [])[1];
+  if (part) {
+    const fit = choices.filter((c) => {
+      const x = mins(c);
+      return part === 'mañana' ? x >= 300 && x < 720 : part === 'tarde' ? x >= 720 && x < 1140 : part === 'noche' ? x >= 1140 || x < 300 : x < 300;
+    });
+    if (fit.length === 1) return fit[0];
+  }
+  return byTime[0] ?? null;
+}
+
+/** "16:30" → "cuatro y media de la tarde" (para leerlo en voz alta). */
+export function spokenTime(hhmm) {
+  const h = Number(hhmm.slice(0, 2));
+  const m = Number(hhmm.slice(3));
+  const h12 = h % 12 || 12;
+  const mins = m === 0 ? '' : m === 30 ? ' y media' : m === 15 ? ' y cuarto' : ` y ${m}`;
+  const part = h === 12 ? ' del mediodía' : h < 5 ? ' de la madrugada' : h < 12 ? ' de la mañana' : h < 19 ? ' de la tarde' : ' de la noche';
+  return `${h12 === 1 ? 'la' : 'las'} ${h12}${mins}${h === 0 && m === 0 ? ' de la noche' : part}`;
 }
 
 /**
@@ -338,7 +433,7 @@ export function findStaff(t, staff = []) {
  * Respuestas habladas para confirmar o cancelar. Solo respuestas cortas y claras:
  * "sí, espera" o "no sé" no cuentan (devuelve null y se sigue esperando).
  */
-const YES = new Set(['si', 'dale', 'listo', 'guarda', 'guardala', 'guardar', 'confirma', 'confirmala', 'confirmar', 'correcto', 'ok', 'okey', 'perfecto', 'anotala', 'agendala', 'exacto', 'eso']);
+const YES = new Set(['si', 'otra', 'otro', 'dale', 'listo', 'guarda', 'guardala', 'guardar', 'confirma', 'confirmala', 'confirmar', 'correcto', 'ok', 'okey', 'perfecto', 'anotala', 'agendala', 'exacto', 'eso']);
 const NO = new Set(['no', 'cancela', 'cancelar', 'cancelala', 'olvidalo', 'nada']);
 const YES_FILLER = new Set(['esta', 'bien', 'de', 'una', 'por', 'favor', 'asi', 'todo', 'claro', 'la', 'pues', 'ya']);
 const DOUBT = new Set(['espera', 'pero', 'momento', 'aguanta', 'cambia', 'se', 'creo', 'todavia', 'aun']);

@@ -1411,7 +1411,7 @@ app.post('/api/my/push/test', requireBusiness, async (req, res) => {
     title: 'Avisos activados ✅',
     body: 'Así te avisaremos cuando un cliente reserve una cita.',
     url: '/panel?tab=agenda',
-    tag: 'prueba',
+    tag: `prueba-${Date.now()}`,
   });
   res.json(result);
 });

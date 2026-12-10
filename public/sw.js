@@ -18,6 +18,9 @@ self.addEventListener('push', (e) => {
       icon: '/img/icon-192.png',
       badge: '/img/icon-192.png',
       tag: data.tag || undefined,
+      renotify: !!data.tag, // con la misma etiqueta, que vuelva a sonar en vez de reemplazarse en silencio
+      vibrate: [200, 100, 200],
+      timestamp: Date.now(),
       data: { url },
       lang: 'es',
     }),
