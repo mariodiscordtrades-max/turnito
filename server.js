@@ -413,18 +413,22 @@ const publicStaff = (s) => ({
  * Carga lo necesario para calcular la disponibilidad entre dos fechas (4 consultas en total, no una por día)
  * y devuelve una función fecha → datos del día para lib/avail.js.
  */
-async function loadAvail(q, biz, from, to) {
-  const [hours, appts, blocks, staff] = await Promise.all([
-    q('SELECT weekday, open, close FROM hours WHERE business_id = $1', [biz.id]),
-    q(
+async function loadAvail(q, biz, from, to, { inTx = false } = {}) {
+  const queries = [
+    () => q('SELECT weekday, open, close FROM hours WHERE business_id = $1', [biz.id]),
+    () => q(
       "SELECT id, date, start_min, end_min, staff_id FROM appointments WHERE business_id = $1 AND date BETWEEN $2 AND $3 AND status != 'cancelada'",
       [biz.id, from, to],
     ),
-    q('SELECT staff_id, date_from, date_to, start_min, end_min FROM blocks WHERE business_id = $1 AND date_from <= $3 AND date_to >= $2', [
+    () => q('SELECT staff_id, date_from, date_to, start_min, end_min FROM blocks WHERE business_id = $1 AND date_from <= $3 AND date_to >= $2', [
       biz.id, from, to,
     ]),
-    activeStaff(q, biz.id),
-  ]);
+    () => activeStaff(q, biz.id),
+  ];
+  // Dentro de una transacción hay una sola conexión: las consultas van una tras otra.
+  const results = [];
+  if (inTx) for (const run of queries) results.push(await run());
+  const [hours, appts, blocks, staff] = inTx ? results : await Promise.all(queries.map((run) => run()));
   const hoursByDay = new Map(hours.map((h) => [h.weekday, h]));
   const apptsByDate = new Map();
   for (const a of appts) {
@@ -467,7 +471,7 @@ async function freeSlots(q, biz, svc, date, { owner = false, staffId = null } = 
  */
 async function reserveSlot(q, biz, svc, date, time, { owner = false, staffId = null } = {}) {
   const earliest = earliestFor(biz, date, owner);
-  const day = earliest === null ? null : (await loadAvail(q, biz, date, date))(date);
+  const day = earliest === null ? null : (await loadAvail(q, biz, date, date, { inTx: true }))(date);
   if (day && staffId && !day.staff.some((s) => s.id === staffId)) {
     if (day.staff.length) fail(400, 'Ese profesional ya no está disponible. Elige otro.');
     staffId = null; // el negocio dejó de usar profesionales
@@ -1224,7 +1228,7 @@ app.patch('/api/my/appointments/:id', requireBusiness, async (req, res) => {
     // Sacar una cita de "cancelada" (a cualquier otro estado) vuelve a ocupar su hueco:
     // no puede pasarse de la capacidad si entretanto lo tomó otra persona.
     if (a.status === 'cancelada' && status !== 'cancelada') {
-      const day = (await loadAvail(q, biz, a.date, a.date))(a.date);
+      const day = (await loadAvail(q, biz, a.date, a.date, { inTx: true }))(a.date);
       const own = day.staff.some((s) => s.id === a.staff_id) ? a.staff_id : null;
       const who = whoCanTake(day, a.start_min, a.end_min, { serviceId: own ? null : a.service_id, staffId: own, excludeId: a.id });
       if (who !== null && !who.length) fail(409, 'Ese horario ya está ocupado o bloqueado');
@@ -1403,13 +1407,13 @@ app.delete('/api/my/push', requireBusiness, async (req, res) => {
 
 app.post('/api/my/push/test', requireBusiness, async (req, res) => {
   await limit(req, 'push-test', String(req.user.id), 5, 10 * MIN, 'Ya enviamos varios avisos de prueba. Espera unos minutos.');
-  const sent = await notifyBusiness(req.q, req.biz.id, {
+  const result = await notifyBusiness(req.q, req.biz.id, {
     title: 'Avisos activados ✅',
     body: 'Así te avisaremos cuando un cliente reserve una cita.',
     url: '/panel?tab=agenda',
     tag: 'prueba',
   });
-  res.json({ sent });
+  res.json(result);
 });
 
 // Para el panel abierto: citas nuevas desde la web después de cierto momento (se consulta cada minuto).

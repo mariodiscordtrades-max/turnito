@@ -1477,8 +1477,10 @@ async function bindPushCard() {
         }
         toast('Avisos desactivados en este dispositivo');
       } else {
-        const { sent } = await api('/api/my/push/test', { method: 'POST' });
-        toast(sent ? 'Aviso de prueba enviado. Debería llegarte en unos segundos.' : 'No se pudo enviar. Desactiva y vuelve a activar los avisos.', sent ? undefined : 'err');
+        const r = await api('/api/my/push/test', { method: 'POST' });
+        if (r.sent) toast(`Aviso enviado a ${r.sent} ${r.sent === 1 ? 'dispositivo' : 'dispositivos'}. Debería llegarte en unos segundos.`);
+        else if (!r.devices) toast('Este dispositivo no quedó registrado. Toca «Desactivar» y vuelve a activar los avisos.', 'err');
+        else toast(`No se pudo enviar (código ${r.errors.join(', ')}). Desactiva y vuelve a activar los avisos.`, 'err');
       }
     } catch (err) {
       toast(err.message, 'err');

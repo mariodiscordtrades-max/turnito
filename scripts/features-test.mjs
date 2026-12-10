@@ -131,6 +131,8 @@ check(
   (await call('POST', '/api/my/push', { subscription: { endpoint: `https://fcm.googleapis.com/fcm/send/prueba-${run}`, keys: { p256dh: 'BAbc_def-1', auth: 'xyz_1' } } }))[0],
   200,
 );
+const pt = (await call('POST', '/api/my/push/test'))[1];
+check('prueba de aviso informa el fallo', [pt.devices, pt.sent, pt.errors.length], [1, 0, 1]);
 check('borrar suscripción', (await call('DELETE', '/api/my/push', { endpoint: `https://fcm.googleapis.com/fcm/send/prueba-${run}` }))[0], 200);
 
 // ----- Vista previa del enlace -----
