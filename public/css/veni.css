@@ -148,10 +148,18 @@ input:focus, select:focus, textarea:focus { border-color: var(--noche); box-shad
 .home .hero::before, .home .hero::after { display: none; }
 .hero-bg { position: absolute; inset: 0; z-index: -1; pointer-events: none; }
 .hero-bg .lines {
-  position: absolute; inset: 0; opacity: 0.35;
-  background-image: linear-gradient(rgba(255, 255, 255, 0.05) 1px, transparent 1px), linear-gradient(90deg, rgba(255, 255, 255, 0.05) 1px, transparent 1px);
-  background-size: 64px 64px;
+  position: absolute; inset: 0;
+  background-image: linear-gradient(rgba(255, 255, 255, 0.075) 1px, transparent 1px), linear-gradient(90deg, rgba(255, 255, 255, 0.075) 1px, transparent 1px);
+  background-size: 56px 56px; background-position: -1px -1px;
 }
+/* Marca de agua: «vení» repetido, muy claro e inclinado */
+.hero-bg .mark {
+  position: absolute; inset: -20%; rotate: -14deg;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='300' height='150'%3E%3Ctext x='0' y='60' font-family='Bricolage Grotesque,Arial Black,sans-serif' font-weight='800' font-size='56' letter-spacing='-2' fill='white' fill-opacity='0.035'%3Even%C3%AD%3C/text%3E%3Ctext x='150' y='135' font-family='Bricolage Grotesque,Arial Black,sans-serif' font-weight='800' font-size='56' letter-spacing='-2' fill='white' fill-opacity='0.035'%3Even%C3%AD%3C/text%3E%3C/svg%3E");
+  background-size: 300px 150px;
+}
+.hero.con-marca .lines { display: none; }
+.hero:not(.con-marca) .mark { display: none; }
 .hero-bg .grain { position: absolute; inset: 0; background-image: var(--grain); opacity: 0.22; mix-blend-mode: overlay; }
 .home .hero-grid { grid-template-columns: 1.1fr 0.9fr; gap: 56px; }
 
