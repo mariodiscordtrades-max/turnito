@@ -352,7 +352,10 @@ export function findRelative(t, nowMin) {
     return time ? { time, rest: t.replace(m[0], ' ') } : null;
   }
   m = t.match(/\ben\s+hora\s+y\s+media\b/);
-  if (m) return { time: toTime(nowMin + 90), rest: t.replace(m[0], ' ') };
+  if (m) {
+    const time = toTime(nowMin + 90);
+    return time ? { time, rest: t.replace(m[0], ' ') } : null; // pasada la medianoche: se pregunta la hora
+  }
   m = t.match(/\b(?:ahorita|ahora mismo|ya mismo|de una vez|ahora)\b/);
   if (m && !/\b(?:a las|a la)\s+\d/.test(t)) {
     const time = toTime(nowMin);
@@ -433,12 +436,13 @@ export function findStaff(t, staff = []) {
  * Respuestas habladas para confirmar o cancelar. Solo respuestas cortas y claras:
  * "sí, espera" o "no sé" no cuentan (devuelve null y se sigue esperando).
  */
-const YES = new Set(['si', 'otra', 'otro', 'dale', 'listo', 'guarda', 'guardala', 'guardar', 'confirma', 'confirmala', 'confirmar', 'correcto', 'ok', 'okey', 'perfecto', 'anotala', 'agendala', 'exacto', 'eso']);
+const YES = new Set(['si', 'dale', 'listo', 'guarda', 'guardala', 'guardar', 'confirma', 'confirmala', 'confirmar', 'correcto', 'ok', 'okey', 'perfecto', 'anotala', 'agendala', 'exacto', 'eso']);
 const NO = new Set(['no', 'cancela', 'cancelar', 'cancelala', 'olvidalo', 'nada']);
 const YES_FILLER = new Set(['esta', 'bien', 'de', 'una', 'por', 'favor', 'asi', 'todo', 'claro', 'la', 'pues', 'ya']);
 const DOUBT = new Set(['espera', 'pero', 'momento', 'aguanta', 'cambia', 'se', 'creo', 'todavia', 'aun']);
-export function yesNo(text) {
-  const words = normalize(text).split(' ').filter(Boolean);
+export function yesNo(text, { another = false } = {}) {
+  // "otra"/"otro" solo vale como sí cuando se pregunta «¿Otra cita?» (no al confirmar la que se está dictando).
+  const words = normalize(text).split(' ').map((w) => (another && (w === 'otra' || w === 'otro') ? 'si' : w)).filter(Boolean);
   if (!words.length || words.length > 4 || words.some((w) => DOUBT.has(w))) return null;
   const t = words.join(' ');
   if (NO.has(words[0]) || t === 'mejor no') return words.length <= 2 ? 'no' : null;

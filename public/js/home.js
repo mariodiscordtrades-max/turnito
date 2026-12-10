@@ -42,11 +42,11 @@ async function search() {
   results.innerHTML = skeletonCards(3);
   try {
     const { businesses } = await api(`/api/businesses?${new URLSearchParams({ q, city, category })}`);
-    $('#results-title').textContent = q || city || category ? 'Resultados' : 'Negocios en Turnito';
+    $('#results-title').textContent = q || city || category ? 'Resultados' : 'Negocios en Vení';
     $('#results-count').textContent = businesses.length ? `${businesses.length} ${businesses.length === 1 ? 'negocio' : 'negocios'}` : '';
     results.innerHTML = businesses.length
       ? businesses.map(card).join('')
-      : `<div class="empty reveal zoom">No encontramos negocios con esa búsqueda.<br>Prueba con otra ciudad o categoría, ¡o recomiéndale Turnito a tu barbero!</div>`;
+      : `<div class="empty reveal zoom">No encontramos negocios con esa búsqueda.<br>Prueba con otra ciudad o categoría, ¡o recomiéndale Vení a tu barbero!</div>`;
   } catch (err) {
     results.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
   }

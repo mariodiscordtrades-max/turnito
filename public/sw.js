@@ -1,4 +1,4 @@
-// Service worker de Turnito: solo muestra los avisos de nuevas citas (no guarda nada en caché).
+// Service worker de Vení: solo muestra los avisos de nuevas citas (no guarda nada en caché).
 
 self.addEventListener('install', () => self.skipWaiting());
 self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
@@ -10,10 +10,10 @@ self.addEventListener('push', (e) => {
   } catch {
     data = { body: e.data?.text() };
   }
-  // Solo se abren páginas de Turnito.
+  // Solo se abren páginas de Vení.
   const url = typeof data.url === 'string' && data.url.startsWith('/') && !data.url.startsWith('//') ? data.url : '/panel';
   e.waitUntil(
-    self.registration.showNotification(data.title || 'Turnito', {
+    self.registration.showNotification(data.title || 'Vení', {
       body: data.body || 'Tienes una nueva cita.',
       icon: '/img/icon-192.png',
       badge: '/img/icon-192.png',

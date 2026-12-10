@@ -36,7 +36,7 @@ async function init() {
   state.services = data.services;
   state.gallery = data.gallery ?? [];
   state.staff = data.staff ?? [];
-  document.title = `${state.biz.name} — Agenda tu cita en Turnito`;
+  document.title = `${state.biz.name} — Agenda tu cita en Vení`;
   render(data.hours);
 
   const pre = Number(params.get('servicio'));
@@ -98,7 +98,9 @@ function render(hours) {
       <p class="muted small load-in" style="--d:2">Elige un servicio para ver los horarios disponibles.${
         b.usdRate
           ? b.rateMode !== 'manual' && b.rateSource !== 'tasa del negocio'
-            ? ` Precios en dólares; el equivalente en bolívares usa el ${esc(b.rateSource)} oficial de hoy.`
+            ? Date.now() - b.usdRateAt < 36 * 3600 * 1000
+              ? ` Precios en dólares; el equivalente en bolívares usa el ${esc(b.rateSource)} oficial de hoy.`
+              : ` Precios en dólares; el equivalente en bolívares usa el último ${esc(b.rateSource)} oficial que conseguimos (${esc(since(b.usdRateAt))}).`
             : ` Precios en dólares; el equivalente en bolívares usa la tasa del negocio (${esc(since(b.usdRateAt))}).`
           : ''
       }</p>
@@ -128,7 +130,7 @@ function render(hours) {
           ${b.address ? `<p>${esc(b.address)}<br><span class="muted">${esc(b.city)}</span></p>` : ''}
           <div class="actions">
             ${mapUrl ? `<a class="btn btn-ghost btn-sm" href="${esc(mapUrl)}" target="_blank" rel="noopener">Ver en el mapa</a>` : ''}
-            ${b.whatsapp ? `<a class="btn btn-wa btn-sm" href="${esc(waLink(b.whatsapp, `Hola ${b.name}, te escribo desde Turnito.`))}" target="_blank" rel="noopener">WhatsApp</a>` : ''}
+            ${b.whatsapp ? `<a class="btn btn-wa btn-sm" href="${esc(waLink(b.whatsapp, `Hola ${b.name}, te escribo desde Vení.`))}" target="_blank" rel="noopener">WhatsApp</a>` : ''}
           </div>
         </div>
         ${

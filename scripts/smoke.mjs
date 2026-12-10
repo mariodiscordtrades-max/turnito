@@ -1,4 +1,4 @@
-// Pruebas de humo de la API de Turnito.
+// Pruebas de humo de la API de Vení.
 // Uso: node scripts/smoke.mjs [URL_BASE]   (por defecto http://localhost:3000)
 // Crea datos de prueba (citas en los negocios demo y una cuenta "prueba-<hora>@example.test" con su negocio);
 // nunca modifica la configuración de los negocios demo. No lo uses contra producción con clientes reales.

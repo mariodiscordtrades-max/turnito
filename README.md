@@ -1,9 +1,9 @@
-# Turnito
+# Vení (antes Turnito)
 
 Citas para barberías, peluquerías, uñas y spas, adaptado a **Venezuela**:
 
 - Precios en dólares y, si el negocio guarda su **tasa del día**, el equivalente en bolívares (`Bs. 1.234,50`).
-- Cada negocio marca sus **formas de pago** (Pago Móvil, Zelle, efectivo en $ o Bs., punto de venta, transferencia, Binance) y sus indicaciones. Turnito no cobra: solo informa.
+- Cada negocio marca sus **formas de pago** (Pago Móvil, Zelle, efectivo en $ o Bs., punto de venta, transferencia, Binance) y sus indicaciones. Vení no cobra: solo informa.
 - Celulares venezolanos (0412, 0414, 0416, 0422, 0424, 0426), escritos como `0414-1234567`. Un número extranjero se acepta si se escribe con `+`.
 - Horas en formato de 12 horas (`4:30 pm`) y sugerencias de ciudades venezolanas.
 
@@ -80,7 +80,7 @@ Cada negocio puede subir **foto de perfil**, **portada** y hasta **30 fotos de t
 - **Para activarla:**
   1. Tener un dominio propio y verificarlo en Resend (registros DNS).
   2. Conectar Resend al proyecto: `npx vercel integration add resend --scope zulia-web` (añade `RESEND_API_KEY`).
-  3. Añadir `EMAIL_FROM`, por ejemplo `Turnito <no-responder@tudominio.com>`, y volver a subir.
+  3. Añadir `EMAIL_FROM`, por ejemplo `Vení <no-responder@tudominio.com>`, y volver a subir.
 
 ## Pendiente
 

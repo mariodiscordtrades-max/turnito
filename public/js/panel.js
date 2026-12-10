@@ -1115,9 +1115,13 @@ function openVoiceAppointment() {
     const d = draft;
     d.heard.push(text);
     const p = parse(text);
-    const changed = () => {
+    let moved = false; // cambió el día, el servicio o el profesional: las horas ofrecidas ya no valen
+    const changed = (move = true) => {
       d.checked = false;
       d.time = null;
+      d.choices = [];
+      d.problem = '';
+      if (move) moved = true;
     };
     if (field === 'name') d.name = answerName(text) || d.name;
     else if (!d.name && p.name) d.name = p.name;
@@ -1138,7 +1142,7 @@ function openVoiceAppointment() {
     let times = p.times;
     // "cinco y media" sin "a las" cuando se preguntó la hora.
     if (!times.length && (field === 'time' || field === 'retry')) times = parse(`a las ${text}`).times;
-    if (field === 'choice') {
+    if (field === 'choice' && !moved) {
       // "la primera", "la de las 5", "en la tarde"…
       const pick = pickChoice(text, d.choices);
       if (pick) {
@@ -1150,7 +1154,7 @@ function openVoiceAppointment() {
     }
     if (times.length) {
       d.wanted = times;
-      changed();
+      changed(false);
     }
     converse();
   }
@@ -1287,7 +1291,7 @@ function openVoiceAppointment() {
   }
 
   function onNext(heard) {
-    const reply = yesNo(heard);
+    const reply = yesNo(heard, { another: true });
     if (reply === 'yes') return listenForAppointment();
     if (reply === 'no') return close();
     // Si de una vez dicta la siguiente cita ("Ana uñas el viernes a las 3"), se toma tal cual.
@@ -1669,7 +1673,7 @@ async function bindPushCard() {
   if (!pushSupported()) {
     return paint(
       isIOS && !installed()
-        ? 'En iPhone: toca <b>Compartir</b> y luego <b>«Agregar a inicio»</b>. Abre Turnito desde ese ícono y activa los avisos aquí.'
+        ? 'En iPhone: toca <b>Compartir</b> y luego <b>«Agregar a inicio»</b>. Abre Vení desde ese ícono y activa los avisos aquí.'
         : 'Este navegador no permite avisos. En Android usa Chrome.',
     );
   }
@@ -1680,9 +1684,14 @@ async function bindPushCard() {
   try {
     sub = await currentSubscription();
   } catch {}
+  let mine = true;
   if (sub && Notification.permission === 'granted') {
-    // Se reenvía por si el servidor la perdió (es idempotente).
-    api('/api/my/push', { method: 'POST', body: { subscription: sub.toJSON() } }).catch(() => {});
+    // Se reenvía por si el servidor la perdió. Si este navegador recibe los avisos de otra cuenta, no se cambia solo.
+    try {
+      mine = (await api('/api/my/push', { method: 'POST', body: { subscription: sub.toJSON(), sync: true } })).mine !== false;
+    } catch {}
+  }
+  if (sub && Notification.permission === 'granted' && mine) {
     paint(`<p style="margin:6px 0 10px;color:var(--ok);font-weight:600">Activados en este dispositivo ✓</p>
       <div class="actions"><button type="button" class="btn btn-ghost btn-sm" data-push="test">Probar</button>
       <button type="button" class="link-btn" data-push="off">Desactivar</button></div>`);
@@ -1736,20 +1745,45 @@ async function enablePush() {
 
 /** Con el panel abierto: revisa cada minuto si entraron citas desde la web y avisa en pantalla. */
 async function watchNewBookings() {
-  let since = 0;
+  let cursor = null; // id más alto visto
+  const seen = new Set();
+  let busy = false;
   const check = async () => {
-    if (document.visibilityState !== 'visible') return;
+    if (document.visibilityState !== 'visible' || busy) return;
+    busy = true;
     try {
-      const { now, appointments } = await api(`/api/my/appointments/new?since=${since}`);
-      const first = since === 0;
-      since = now;
-      if (first || !appointments.length) return;
+      if (cursor === null) {
+        const r = await api('/api/my/appointments/new');
+        cursor = r.cursor;
+        r.seen.forEach((id) => seen.add(id));
+        return;
+      }
+      const fresh = [];
+      let after = Math.max(0, cursor - 100); // margen: ver la nota del servidor
+      for (let page = 0; page < 10; page++) {
+        const { appointments, more } = await api(`/api/my/appointments/new?after=${after}`);
+        for (const a of appointments) {
+          cursor = Math.max(cursor, a.id);
+          if (!seen.has(a.id)) fresh.push(a);
+          seen.add(a.id);
+        }
+        if (!more || !appointments.length) break;
+        after = appointments.at(-1).id;
+      }
+      if (!fresh.length) return;
       const b = state.biz;
-      for (const a of appointments) {
-        toast(`Nueva cita: ${a.clientName} · ${a.serviceName} · ${titleDate(a.date)}, ${fmtTime(a.start, b)}${a.staffName ? ` · con ${a.staffName}` : ''}`);
+      if (fresh.length > 3) toast(`Entraron ${fresh.length} citas nuevas. Revisa tu agenda.`);
+      else {
+        for (const a of fresh) {
+          toast(`Nueva cita: ${a.clientName} · ${a.serviceName} · ${titleDate(a.date)}, ${fmtTime(a.start, b)}${a.staffName ? ` · con ${a.staffName}` : ''}`);
+        }
       }
       if (state.tab === 'agenda' && !document.querySelector('.modal')) renderTab();
-    } catch {}
+    } catch {
+      /* sin conexión: se reintenta en el próximo minuto */
+    } finally {
+      busy = false;
+    }
   };
   await check();
   setInterval(check, 60 * 1000);

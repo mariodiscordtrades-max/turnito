@@ -98,9 +98,9 @@ function downloadIcs(a, link) {
   const ics = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//Turnito//ES',
+    'PRODID:-//Veni//ES',
     'BEGIN:VEVENT',
-    `UID:${crypto.randomUUID()}@turnito`, // no exponer el código de la cita
+    `UID:${crypto.randomUUID()}@veni`, // no exponer el código de la cita
     `DTSTAMP:${new Date().toISOString().replace(/[-:]/g, '').slice(0, 15)}Z`,
     `DTSTART;TZID=${b.tz}:${stamp(a.date, a.start)}`,
     `DTEND;TZID=${b.tz}:${stamp(a.date, a.end)}`,
@@ -116,7 +116,7 @@ function downloadIcs(a, link) {
     'END:VCALENDAR',
   ].join('\r\n');
   const url = URL.createObjectURL(new Blob([ics], { type: 'text/calendar' }));
-  const el = Object.assign(document.createElement('a'), { href: url, download: 'cita-turnito.ics' });
+  const el = Object.assign(document.createElement('a'), { href: url, download: 'cita-veni.ics' });
   el.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

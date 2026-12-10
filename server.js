@@ -58,6 +58,7 @@ app.use(express.json({ limit: '50kb' }));
 // Página de un negocio con la vista previa para WhatsApp/Instagram (va antes de los archivos estáticos).
 app.get('/negocio', async (req, res) => {
   let meta = {};
+  let failed = false;
   const slug = String(req.query.s ?? '').slice(0, 100);
   if (slug) {
     try {
@@ -66,9 +67,11 @@ app.get('/negocio', async (req, res) => {
       if (b) meta = pageMeta(b, await one(query, 'SELECT MIN(price) AS p FROM services WHERE business_id = $1 AND active = 1 AND deleted = 0', [b.id]));
     } catch (err) {
       console.error('Vista previa del negocio:', err); // la página igual se muestra, con textos generales
+      failed = true;
     }
   }
-  res.set('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=600');
+  // Tras un fallo de la base de datos no se guarda en caché la versión con textos generales.
+  res.set('Cache-Control', failed ? 'no-store' : 'public, max-age=0, s-maxage=60, stale-while-revalidate=600');
   res.type('html').send(negocioPage(meta));
 });
 
@@ -472,10 +475,8 @@ async function freeSlots(q, biz, svc, date, { owner = false, staffId = null } = 
 async function reserveSlot(q, biz, svc, date, time, { owner = false, staffId = null } = {}) {
   const earliest = earliestFor(biz, date, owner);
   const day = earliest === null ? null : (await loadAvail(q, biz, date, date, { inTx: true }))(date);
-  if (day && staffId && !day.staff.some((s) => s.id === staffId)) {
-    if (day.staff.length) fail(400, 'Ese profesional ya no está disponible. Elige otro.');
-    staffId = null; // el negocio dejó de usar profesionales
-  }
+  // Si se eligió a alguien que ya no atiende, se avisa (nunca se confirma con otra persona sin decirlo).
+  if (day && staffId && !day.staff.some((s) => s.id === staffId)) fail(400, 'Ese profesional ya no está disponible. Elige otro.');
   const free = day ? freeTimes(day, { duration: svc.duration_min, serviceId: svc.id, staffId, earliest, step: STEP_MIN }) : [];
   if (!free.includes(time)) fail(409, owner ? 'Esa hora ya no está libre. Elige otra.' : 'Ese horario acaba de ocuparse. Elige otro, por favor.');
   const start = toMin(time);
@@ -731,7 +732,7 @@ app.post('/api/auth/login', async (req, res) => {
 function checkPasswordStrength(password, email) {
   if (password.length < 8 || password.length > 200) fail(400, 'La contraseña debe tener al menos 8 caracteres');
   const lower = password.toLowerCase();
-  const obvious = ['12345678', '123456789', '1234567890', 'password', 'contraseña', 'contrasena', 'qwertyui', '11111111', '00000000', 'turnito'];
+  const obvious = ['12345678', '123456789', '1234567890', 'password', 'contraseña', 'contrasena', 'qwertyui', '11111111', '00000000', 'turnito', 'veni1234'];
   if (obvious.some((o) => lower.includes(o)) || lower === email.split('@')[0] || /^(.)\1+$/.test(password)) {
     fail(400, 'Esa contraseña es muy fácil de adivinar. Usa otra, por ejemplo una frase corta.');
   }
@@ -1384,20 +1385,26 @@ const MAX_DEVICES = 10;
 app.post('/api/my/push', requireBusiness, async (req, res) => {
   if (!pushEnabled) fail(503, 'Los avisos todavía no están activados en este sitio');
   const sub = cleanSubscription(req.body.subscription) ?? fail(400, 'Este navegador no permite avisos');
-  await req.tx(async (q) => {
-    await q(
+  // sync: el panel la reenvía sola al abrirse. Así no se pasa en silencio a otra cuenta abierta en el
+  // mismo navegador; para cambiarla de cuenta hay que tocar «Activar avisos» (sin sync).
+  const sync = req.body.sync === true;
+  const mine = await req.tx(async (q) => {
+    const rows = await q(
       `INSERT INTO push_subs (user_id, endpoint, p256dh, auth, created_at) VALUES ($1, $2, $3, $4, $5)
-       ON CONFLICT (endpoint) DO UPDATE SET user_id = EXCLUDED.user_id, p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth, created_at = EXCLUDED.created_at`,
+       ON CONFLICT (endpoint) DO UPDATE SET user_id = EXCLUDED.user_id, p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth, created_at = EXCLUDED.created_at
+       ${sync ? 'WHERE push_subs.user_id = EXCLUDED.user_id' : ''} RETURNING id`,
       [req.user.id, sub.endpoint, sub.p256dh, sub.auth, Date.now()],
     );
+    if (!rows.length) return false;
     // Solo los últimos dispositivos (un celular cambiado o un navegador borrado dejan suscripciones viejas).
     await q(
       `DELETE FROM push_subs WHERE user_id = $1 AND id NOT IN (
          SELECT id FROM push_subs WHERE user_id = $1 ORDER BY created_at DESC LIMIT ${MAX_DEVICES})`,
       [req.user.id],
     );
+    return true;
   });
-  res.json({ ok: true });
+  res.json({ ok: true, mine });
 });
 
 app.delete('/api/my/push', requireBusiness, async (req, res) => {
@@ -1416,18 +1423,26 @@ app.post('/api/my/push/test', requireBusiness, async (req, res) => {
   res.json(result);
 });
 
-// Para el panel abierto: citas nuevas desde la web después de cierto momento (se consulta cada minuto).
+// Para el panel abierto: citas nuevas desde la web (se consulta cada minuto).
+// Se pagina por id con un margen hacia atrás (OVERLAP): una cita que se guardó un instante antes pero
+// terminó de grabarse después de la consulta no se pierde. El panel descarta las que ya vio.
+const OVERLAP = 100;
+const NEW_PAGE = 50;
 app.get('/api/my/appointments/new', requireBusiness, async (req, res) => {
-  const since = Number(req.query.since);
-  const now = Date.now();
-  if (!Number.isFinite(since) || since <= 0) return res.json({ now, appointments: [] });
+  const after = Number(req.query.after);
+  if (!Number.isInteger(after) || after < 0) {
+    // Primera consulta: dónde va la cuenta y qué citas recientes ya existían (para no avisarlas).
+    const [{ max }] = await req.q('SELECT COALESCE(MAX(id), 0) AS max FROM appointments');
+    const seen = await req.q('SELECT id FROM appointments WHERE business_id = $1 AND id > $2', [req.biz.id, Math.max(0, Number(max) - OVERLAP)]);
+    return res.json({ cursor: Number(max), seen: seen.map((r) => r.id), appointments: [] });
+  }
   const rows = await req.q(
     `SELECT id, date, start_min, client_name, service_name, staff_name FROM appointments
-     WHERE business_id = $1 AND source = 'web' AND created_at > $2 AND created_at <= $3 ORDER BY created_at LIMIT 10`,
-    [req.biz.id, Math.max(since, now - 24 * 3600 * 1000), now],
+     WHERE business_id = $1 AND source = 'web' AND id > $2 AND created_at > $3 ORDER BY id LIMIT ${NEW_PAGE}`,
+    [req.biz.id, after, Date.now() - 24 * 3600 * 1000],
   );
   res.json({
-    now,
+    more: rows.length === NEW_PAGE,
     appointments: rows.map((a) => ({
       id: a.id, date: a.date, start: fromMin(a.start_min), clientName: a.client_name, serviceName: a.service_name, staffName: a.staff_name,
     })),
@@ -1452,7 +1467,7 @@ export default app;
 
 if (!process.env.VERCEL) {
   app.listen(PORT, () => {
-    console.log(`Turnito listo en http://localhost:${PORT}`);
+    console.log(`Vení listo en http://localhost:${PORT}`);
     db().catch((e) => console.error('Error preparando la base de datos:', e));
   });
 }

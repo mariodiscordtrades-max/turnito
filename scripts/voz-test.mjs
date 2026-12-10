@@ -78,7 +78,8 @@ for (const [fn, input, want] of [
   [pick, 'la primera', '15:30'], [pick, 'la última', '17:00'], [pick, 'a las cinco', '17:00'], [pick, 'cuatro y media', '16:30'], [pick, 'mmm', null],
   [(t) => pickChoice(t, ['04:00', '16:00']), 'de la tarde', '16:00'],
   [spokenTime, '16:30', 'las 4 y media de la tarde'], [spokenTime, '13:15', 'la 1 y cuarto de la tarde'], [spokenTime, '12:00', 'las 12 del mediodía'],
-  [yesNo, 'otra', 'yes'],
+  [(t) => yesNo(t, { another: true }), 'otra', 'yes'], [yesNo, 'otra', null], [(t) => yesNo(t, { another: true }), 'sí, otra', 'yes'],
+  [(t) => parseVoice(t, { services, today, nowMin: 23 * 60 }).times.includes(null), 'Ana corte en hora y media', false],
 ]) {
   const got = fn(input);
   if (got !== want) { fails++; console.log(`✘ "${input}" → ${JSON.stringify(got)}, esperado ${JSON.stringify(want)}`); }

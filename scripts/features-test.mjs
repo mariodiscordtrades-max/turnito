@@ -109,7 +109,9 @@ check('agenda con profesional', agenda.appointments.map((a) => a.staffName).sort
 check('agenda con bloqueos del día', agenda.blocks.map((x) => x.reason), ['Diligencia']);
 const own = await call('POST', '/api/my/appointments', { serviceId: corte.id, date: tue, time: '11:00', name: 'Walk In', phone: '', note: '', staffId: ana.id });
 check('cita del panel con Ana', own[0], 201);
-const fresh = (await call('GET', `/api/my/appointments/new?since=${Date.now() - 60000}`))[1];
+const start = (await call('GET', '/api/my/appointments/new'))[1];
+check('citas nuevas: primera consulta marca las que ya existen', start.seen.length >= 3 && start.cursor > 0 && start.appointments.length === 0, true);
+const fresh = (await call('GET', '/api/my/appointments/new?after=0'))[1];
 check('citas nuevas solo de la web', fresh.appointments.map((a) => a.clientName).sort(), ['Cliente Dos', 'Cliente Uno']);
 
 // Cancelar y reabrir respeta el equipo
@@ -141,7 +143,7 @@ check('vista previa con el nombre', html.includes(`<meta property="og:title" con
 check('vista previa con imagen', /og:image" content="[^"]+\/img\/og\.png"/.test(html), true);
 check('vista previa con precio', html.includes('Servicios desde $5'), true);
 const html2 = await (await fetch(`${BASE}/negocio?s=%3Cscript%3E`)).text();
-check('slug raro: página general', html2.includes('<title>Agenda tu cita en Turnito</title>') && !html2.includes('<script>'), true);
+check('slug raro: página general', html2.includes('<title>Agenda tu cita en Vení</title>') && !html2.includes('<script>'), true);
 
 console.log(failures ? `\n${failures} fallo(s)` : '\nTodo correcto');
 process.exit(failures ? 1 : 0);

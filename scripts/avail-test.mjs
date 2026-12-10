@@ -77,4 +77,21 @@ t('servicios del profesional', () => {
   assert.equal(parseServiceIds(''), null);
   assert.deepEqual([...parseServiceIds('3,1')], [3, 1]);
 });
+t('cita sin profesional no se queda sin quien la atienda', () => {
+  const both = [{ id: 10, services: null }, { id: 20, services: null }];
+  const day = base({
+    staff: both,
+    appts: [
+      { id: 1, start_min: 600, end_min: 660, staff_id: null }, // 10:00–11:00 sin asignar
+      { id: 2, start_min: 555, end_min: 615, staff_id: 10 }, // Ana hasta las 10:15
+    ],
+  });
+  // A las 10:30 solo puede tomarla Ana: Bea tiene que cubrir la cita sin asignar.
+  assert.deepEqual(whoCanTake(day, 630, 690, { serviceId: 1 }), [10]);
+  assert.deepEqual(whoCanTake(day, 630, 690, { serviceId: 1, staffId: 20 }), []);
+  // Sin la cita de Ana, ambos pueden (el otro cubre la sin asignar).
+  const free = base({ staff: both, appts: [{ id: 1, start_min: 600, end_min: 660, staff_id: null }] });
+  assert.deepEqual(whoCanTake(free, 630, 690, { serviceId: 1 }), [10, 20]);
+  assert.deepEqual(whoCanTake(free, 660, 720, { serviceId: 1 }), [10, 20]);
+});
 console.log(`\nTodo bien (${n} pruebas)`);
