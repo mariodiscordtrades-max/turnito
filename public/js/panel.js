@@ -16,6 +16,7 @@ async function init() {
   state.config = config;
 
   $('#nav').innerHTML = `<a class="link" href="/">Buscar</a><button class="btn btn-ghost btn-sm" id="logout">Salir</button>`;
+  $('#nav').prepend(window.veniTema.button());
   $('#logout').onclick = async () => {
     try {
       await api('/api/auth/logout', { method: 'POST' });

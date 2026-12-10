@@ -1,0 +1,84 @@
+/* Modo oscuro del panel: se activa con <html data-tema="oscuro"> (botón en la cabecera). */
+html[data-tema='oscuro'] {
+  color-scheme: dark;
+  --ink: #f4effc;
+  --ink-2: #d2c9e6;
+  --muted: #a49ac0;
+  --line: #352a57;
+  --line-strong: #4a3d75;
+  --bg: #0f0822;
+  --card: #1b1236;
+  --sand-1: #221842;
+  --sand-2: #2b204f;
+  --arena: #1b1236;
+  --plum: #c9b8ff;
+  --plum-soft: #2a1f50;
+  --plum-2: #b9a6f5;
+  --brand-soft: rgba(255, 79, 43, 0.16);
+  --ok: #3fd8bd;
+  --ok-soft: rgba(18, 194, 165, 0.16);
+  --warn: #f2b35a;
+  --warn-soft: rgba(242, 179, 90, 0.14);
+  --err: #ff7b6b;
+  --err-soft: rgba(255, 123, 107, 0.14);
+  --parchita-soft: rgba(255, 194, 61, 0.14);
+  --hard: 4px 4px 0 #000;
+  --hard-lg: 7px 7px 0 #000;
+  --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px -10px rgba(0, 0, 0, 0.5);
+  --shadow-lg: 0 2px 6px rgba(0, 0, 0, 0.3), 0 28px 60px -22px rgba(0, 0, 0, 0.7);
+}
+
+/* Superficies que en claro son blancas. :where() deja la especificidad baja (una clase) para que los
+   estados .on / .primary de cada pieza sigan mandando; los selectores compuestos van aparte. */
+[data-tema='oscuro'] :where(.btn-ghost, .rate-box, .chip, .stat, .appt, .svc-row, .gal-caption, .ph, .rate-chip,
+  .side-card, .ag-empty, .staff-row, .skel-card, .ag-day, .pill-btn, .slot, .svc, .day, .modal-card, .card, .empty, .float-card) {
+  background: var(--card); color: var(--ink);
+}
+[data-tema='oscuro'] .check-grid label, [data-tema='oscuro'] .share code,
+[data-tema='oscuro'] .tab.on, [data-tema='oscuro'] .next-card.quiet, [data-tema='oscuro'] .avatar.has-photo,
+[data-tema='oscuro'] .seg label:has(input:checked) { background: var(--card); color: var(--ink); }
+[data-tema='oscuro'] :where(input, select, textarea) { background: var(--sand-1); color: var(--ink); border-color: var(--line); }
+[data-tema='oscuro'] .pill-btn.primary { background: var(--fuego); color: #fff; }
+[data-tema='oscuro'] input::placeholder, [data-tema='oscuro'] textarea::placeholder { color: #7d739a; }
+[data-tema='oscuro'] .next-card { background: linear-gradient(135deg, rgba(255, 79, 43, 0.18), var(--card)); border-color: rgba(255, 79, 43, 0.45); }
+[data-tema='oscuro'] .ag-empty { border-color: var(--line-strong); }
+[data-tema='oscuro'] .work { background: var(--sand-2); }
+[data-tema='oscuro'] .rate-chip.stale .rate-ico { background: var(--warn-soft); }
+[data-tema='oscuro'] .skel { background: linear-gradient(90deg, #221842 0, #2f2457 160px, #221842 320px); background-size: 960px 100%; }
+[data-tema='oscuro'] .booked-cell, [data-tema='oscuro'] [class*='blocked'] {
+  background: repeating-linear-gradient(-45deg, var(--sand-1), var(--sand-1) 8px, var(--card) 8px, var(--card) 16px);
+}
+
+/* Cabeceras y barras fijas */
+[data-tema='oscuro'] .ptabs { background: rgba(15, 8, 34, 0.92); border-color: var(--line); }
+[data-tema='oscuro'] .ph-cover:not(.has-photo) { filter: brightness(0.55) saturate(1.2); }
+[data-tema='oscuro'] .top, [data-tema='oscuro'] .top.scrolled { background: rgba(15, 8, 34, 0.9); border-bottom-color: var(--line); }
+[data-tema='oscuro'] .logo { color: #fff; }
+[data-tema='oscuro'] .link { color: var(--ink-2); }
+
+/* Bordes de tinta: en oscuro pasan a un violeta visible */
+[data-tema='oscuro'] :is(.ph, .modal-card) { border-color: var(--line-strong); }
+[data-tema='oscuro'] .ph-cover { border-bottom-color: var(--line-strong); }
+[data-tema='oscuro'] .ph-avatar { border-color: var(--card); box-shadow: 0 0 0 2px var(--line-strong), 0 10px 20px -8px #000; }
+[data-tema='oscuro'] .ag-day.on, [data-tema='oscuro'] .ag-day[aria-current='true'] { background: var(--fuego); border-color: var(--fuego); }
+[data-tema='oscuro'] :is(.stat-icon, .rate-ico) { background: var(--sand-2); }
+[data-tema='oscuro'] .modal { background: rgba(0, 0, 0, 0.6); }
+[data-tema='oscuro'] .btn-ghost { border-color: var(--line-strong); }
+
+/* Botón para cambiar de modo */
+.tema-btn {
+  width: 38px; height: 38px; border-radius: 50%; display: inline-grid; place-items: center; cursor: pointer;
+  border: 1px solid var(--line); background: var(--card, #fff); color: var(--ink); font-size: 1.05rem; line-height: 1;
+  transition: transform 0.3s var(--ease), background 0.2s;
+}
+.tema-btn:hover { transform: rotate(-18deg); }
+html.tema-anim, html.tema-anim * { transition: background-color 0.3s ease, border-color 0.3s ease, color 0.2s ease !important; }
+
+[data-tema='oscuro'] .btn-danger { background: var(--card); color: var(--err); border-color: rgba(255, 123, 107, 0.4); }
+[data-tema='oscuro'] .btn-danger:hover { background: var(--err-soft); }
+[data-tema='oscuro'] .link-btn { color: var(--ink-2); }
+[data-tema='oscuro'] .day.on { background: var(--fuego); border-color: var(--fuego); color: #fff; }
+[data-tema='oscuro'] .day.on small { color: #ffe1d8; }
+[data-tema='oscuro'] .toast { background: #2d2250; color: #fff; border: 1px solid var(--line-strong); }
+[data-tema='oscuro'] .chip.on { background: var(--fuego); border-color: var(--fuego); color: #fff; }
+[data-tema='oscuro'] .ag-count.empty, [data-tema='oscuro'] .ag-count.off { color: var(--muted); }
