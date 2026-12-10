@@ -643,3 +643,47 @@ h3 { font-weight: 700; letter-spacing: -0.02em; }
 /* Descripción de cada servicio */
 .svc-row .svc-desc { grid-column: 1 / -1; min-height: 0; resize: vertical; font-size: 0.92rem; padding: 9px 14px; }
 .svc-desc-text { display: block; margin-top: 3px; font-size: 0.86rem; color: var(--muted); font-weight: 400; line-height: 1.4; }
+
+/* ---------- Tasa: elegir BCV o propia ---------- */
+.rate-picker { max-width: 460px; }
+.rate-options { display: grid; gap: 8px; margin-bottom: 14px; }
+.rate-opt { display: flex; align-items: center; gap: 12px; border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; cursor: pointer; background: #fff; transition: border-color 0.15s, background 0.15s; }
+.rate-opt:has(input:checked) { border-color: var(--brand); background: var(--brand-soft); }
+.rate-opt input { width: auto; margin: 0; accent-color: var(--brand); }
+.rate-opt span { flex: 1; display: grid; gap: 2px; }
+.rate-opt small { color: var(--muted); font-size: 0.82rem; }
+.rate-opt em { font-style: normal; font-weight: 700; font-size: 0.92rem; color: var(--plum); white-space: nowrap; }
+
+/* ---------- Equipo ---------- */
+.staff-filter, .staff-pick { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 16px; }
+.staff-pick { margin: 6px 0 4px; }
+.staff-row { border: 1px solid var(--line); border-radius: 16px; padding: 14px; margin-bottom: 12px; background: #fff; display: grid; gap: 10px; }
+.staff-head { display: flex; align-items: center; gap: 10px; }
+.staff-head input[name=name] { flex: 1; font-weight: 600; }
+.staff-avatar { flex: 0 0 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; background: var(--brand-soft); color: var(--brand); font-weight: 800; font-family: var(--font-display); }
+.staff-svcs { margin-top: -2px; }
+.appt-staff { color: var(--plum); font-weight: 600; }
+
+/* ---------- Bloqueos ---------- */
+.seg { display: inline-flex; background: var(--sand-1); border-radius: 999px; padding: 4px; gap: 4px; margin-bottom: 14px; }
+.seg label { display: flex; align-items: center; gap: 6px; padding: 7px 14px; border-radius: 999px; cursor: pointer; font-weight: 600; font-size: 0.9rem; color: var(--ink-2); }
+.seg input { width: auto; margin: 0; position: absolute; opacity: 0; pointer-events: none; }
+.seg label:has(input:checked) { background: #fff; color: var(--plum); box-shadow: 0 1px 4px rgba(42, 20, 88, 0.12); }
+.seg label:has(input:focus-visible) { outline: 2px solid var(--brand); outline-offset: 2px; }
+.blocks-list { margin-top: 18px; display: grid; gap: 8px; }
+.block-line { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--sand-1); }
+.block-line > div { flex: 1; display: grid; gap: 2px; }
+.bl-ico, .ag-block .ico { color: var(--muted); }
+.bl-ico .ico { width: 20px; height: 20px; }
+.ag-block { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 12px 14px; margin-bottom: 10px; border-radius: 14px; border: 1px dashed #d9cdbd;
+  background: repeating-linear-gradient(-45deg, var(--sand-1), var(--sand-1) 8px, #fff 8px, #fff 16px); color: var(--ink-2); }
+.ag-block .ico { width: 18px; height: 18px; }
+.ag-block span { flex: 1; color: var(--muted); }
+.ag-block .link-btn { margin: 0; }
+
+/* ---------- Avisos ---------- */
+.push-card .side-label .ico { color: var(--brand); }
+.staff-row .check { display: flex; align-items: center; gap: 8px; margin: 0; font-weight: 600; font-size: 0.9rem; white-space: nowrap; }
+.staff-row .check input { width: auto; margin: 0; }
+.staff-all { justify-self: start; }
+.field-row[hidden], .bk-hours[hidden], .staff-svcs[hidden], .rate-manual[hidden] { display: none !important; }

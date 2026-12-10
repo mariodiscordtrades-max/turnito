@@ -301,7 +301,7 @@ export function findName(original, serviceWords = new Set()) {
  * @param {string} text Lo que entendió el reconocimiento de voz.
  * @param {{ services: {id:number,name:string}[], today: string }} ctx
  */
-export function parseVoice(text, { services, today }) {
+export function parseVoice(text, { services, today, staff = [] }) {
   const t0 = wordsToDigits(normalize(text));
   const { phone, rest: t1 } = findPhone(t0);
   const { times, rest: t2 } = findTime(t1);
@@ -312,7 +312,26 @@ export function parseVoice(text, { services, today }) {
     date: findDate(t2, today),
     times,
     phone,
+    staffId: findStaff(t0, staff),
   };
+}
+
+/**
+ * Profesional que atiende: "con Pedro", "con la señora María", "con Ana Gómez".
+ * Devuelve su id solo si el nombre señala a una sola persona del equipo.
+ */
+export function findStaff(t, staff = []) {
+  if (!staff.length) return null;
+  const people = staff.map((s) => ({ id: s.id, words: normalize(s.name).split(' ') }));
+  const re = /(?:^| )con (?:el |la )?(?:se(?:ñ|n)ora? |sra? |do(?:ñ|n)a |don )?([a-zñ]+)(?: ([a-zñ]+))?/g;
+  for (const m of t.matchAll(re)) {
+    const [, first, second] = m;
+    const byFirst = people.filter((p) => p.words[0] === first);
+    if (byFirst.length === 1) return byFirst[0].id;
+    const byBoth = byFirst.filter((p) => p.words[1] && p.words[1] === second);
+    if (byBoth.length === 1) return byBoth[0].id;
+  }
+  return null;
 }
 
 /**

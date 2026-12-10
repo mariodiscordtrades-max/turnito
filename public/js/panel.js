@@ -5,7 +5,7 @@ import {
 import { parseVoice, yesNo } from './voz.js';
 
 const app = $('#app');
-const state = { user: null, biz: null, config: null, tab: params.get('tab') || 'agenda', date: null };
+const state = { user: null, biz: null, config: null, tab: params.get('tab') || 'agenda', date: null, staff: [], staffFilter: null };
 const STATUS_LABEL = { confirmada: 'Confirmada', completada: 'Atendida', cancelada: 'Cancelada', no_asistio: 'No asistió' };
 
 async function init() {
@@ -26,9 +26,25 @@ async function init() {
   };
 
   if (!state.biz) return renderSetup();
-  state.date = todayIn(state.biz.tz);
+  const today = todayIn(state.biz.tz);
+  // Desde un aviso de nueva cita: /panel?tab=agenda&fecha=2026-12-12
+  const fecha = params.get('fecha');
+  state.date = /^\d{4}-\d{2}-\d{2}$/.test(fecha ?? '') ? fecha : today;
+  await loadStaff();
   renderShell();
+  watchNewBookings();
 }
+
+/** Equipo activo (vacío = el negocio no usa profesionales). */
+async function loadStaff() {
+  try {
+    state.staff = (await api('/api/my/staff')).staff;
+  } catch {
+    state.staff = [];
+  }
+}
+const activeStaff = () => state.staff.filter((s) => s.active);
+const staffDoes = (s, serviceId) => !s.serviceIds || s.serviceIds.includes(Number(serviceId));
 
 // ---------- Primer paso: crear el negocio ----------
 
@@ -71,7 +87,7 @@ function businessForm(b) {
         <div class="field">
           <label for="b-cap">¿Cuántos clientes atiendes a la vez?</label>
           <input id="b-cap" name="capacity" type="number" min="1" max="20" value="${esc(b.capacity ?? 1)}">
-          <div class="hint">Por ejemplo, el número de sillas o profesionales.</div>
+          <div class="hint">${state.staff?.some((s) => s.active) ? 'Ya usas la pestaña Equipo: cada persona atiende a un cliente a la vez, así que este número no se usa.' : 'Por ejemplo, el número de sillas o profesionales. Si quieres que elijan con quién, usa la pestaña Equipo.'}</div>
         </div>
       </div>
       <div class="field"><label for="b-desc">Descripción</label><textarea id="b-desc" name="description" maxlength="600" placeholder="¿Qué te hace especial?">${esc(b.description || '')}</textarea></div>
@@ -154,7 +170,7 @@ function bindBusinessForm(isNew) {
 
 // ---------- Estructura del panel ----------
 
-const TABS = [['agenda', 'Agenda'], ['servicios', 'Servicios'], ['horario', 'Horario'], ['fotos', 'Fotos'], ['perfil', 'Perfil']];
+const TABS = [['agenda', 'Agenda'], ['servicios', 'Servicios'], ['horario', 'Horario'], ['equipo', 'Equipo'], ['fotos', 'Fotos'], ['perfil', 'Perfil']];
 
 // Iconos de trazo (heredan el color del texto).
 const svg = (paths) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${paths}</svg>`;
@@ -164,6 +180,9 @@ const ICON = {
   horario: svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
   fotos: svg('<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>'),
   perfil: svg('<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/>'),
+  equipo: svg('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c1-3.5 3.5-5.5 6.5-5.5s5.5 2 6.5 5.5"/><circle cx="17" cy="9" r="2.8"/><path d="M16.5 14.6c2.5.2 4.2 2 5 4.9"/>'),
+  bell: svg('<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>'),
+  lock: svg('<rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'),
   copy: svg('<rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>'),
   check: svg('<path d="m5 12.5 4.5 4.5L19 7.5"/>'),
   external: svg('<path d="M14 4h6v6M20 4l-9 9M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>'),
@@ -173,56 +192,114 @@ const ICON = {
 /** ¿La tasa es de hoy (hora de Venezuela del navegador)? */
 const rateIsToday = (ms) => ms && new Date(ms).toDateString() === new Date().toDateString();
 
-function rateChip(b, editing = false) {
-  if (editing) {
-    return `<form class="rate-chip editing" id="rate-form" novalidate>
-      <span class="rate-ico">${ICON.rate}</span>
-      <label class="rate-text" for="rate"><span class="rate-label">Tasa del día · Bs. por $</span>
-        <input id="rate" name="rate" inputmode="decimal" placeholder="Ej. 98,50" value="${b.usdRate ? esc(String(b.usdRate).replace('.', ',')) : ''}" autocomplete="off">
-      </label>
-      <button class="pill-btn primary" type="submit">Guardar</button>
-      <button class="pill-btn" type="button" id="rate-cancel">Cancelar</button>
-    </form>`;
-  }
-  const stale = b.usdRate && !rateIsToday(b.usdRateAt);
+const RATE_NAMES = { manual: 'Mi tasa', bcv_usd: 'Dólar BCV', bcv_eur: 'Euro BCV' };
+
+function rateChip(b) {
+  const auto = b.rateMode !== 'manual';
+  const fallback = auto && b.rateSource === 'tasa del negocio'; // el BCV no respondió: se usa la del dueño
+  const stale = b.usdRate && !auto && !rateIsToday(b.usdRateAt);
+  const when = !b.usdRate
+    ? auto ? 'No pudimos consultar el BCV. Intenta más tarde.' : 'Ponla para mostrar precios en Bs.'
+    : auto && !fallback
+      ? 'Oficial · se actualiza sola'
+      : stale ? `Es del ${esc(since(b.usdRateAt))} · actualízala` : `Actualizada ${esc(since(b.usdRateAt))}`;
   return `<div class="rate-chip ${b.usdRate ? '' : 'empty'} ${stale ? 'stale' : ''}" id="rate-box">
     <span class="rate-ico">${ICON.rate}</span>
     <div class="rate-text">
-      <span class="rate-label">Tasa del día</span>
-      <b>${b.usdRate ? `${esc(bs(b.usdRate))} <small>por $</small>` : 'Sin definir'}</b>
-      <span class="rate-when">${
-        !b.usdRate ? 'Ponla para mostrar precios en Bs.' : stale ? `Es del ${esc(since(b.usdRateAt))} · actualízala` : `Actualizada ${esc(since(b.usdRateAt))}`
-      }</span>
+      <span class="rate-label">Tasa del día · ${esc(RATE_NAMES[b.rateMode] ?? 'Mi tasa')}</span>
+      <b>${b.usdRate ? `${esc(bs(b.usdRate))} <small>por ${b.rateMode === 'bcv_eur' ? '€' : '$'}</small>` : 'Sin definir'}</b>
+      <span class="rate-when">${when}</span>
     </div>
-    <button class="pill-btn" type="button" id="rate-edit">${b.usdRate ? 'Editar' : 'Poner tasa'}</button>
+    <button class="pill-btn" type="button" id="rate-edit">${b.usdRate || auto ? 'Cambiar' : 'Poner tasa'}</button>
   </div>`;
 }
 
-function bindRate() {
+/** Ventana para elegir la tasa: dólar BCV, euro BCV o la que escribe el dueño. */
+async function openRatePicker() {
   const b = state.biz;
-  const swap = (editing) => {
-    ($('#rate-form') || $('#rate-box')).outerHTML = rateChip(b, editing);
-    bindRate();
-    if (editing) $('#rate').select();
+  const modal = document.createElement('div');
+  modal.className = 'modal';
+  modal.innerHTML = `
+    <form class="card modal-card rate-picker" novalidate role="dialog" aria-modal="true" aria-labelledby="rate-title">
+      <h3 id="rate-title" style="margin:0">¿Qué tasa usas?</h3>
+      <p class="muted small" style="margin:4px 0 14px">Tus precios siguen en dólares. La tasa solo calcula cuánto es en bolívares.</p>
+      <div class="rate-options">
+        <label class="rate-opt"><input type="radio" name="mode" value="bcv_usd" ${b.rateMode === 'bcv_usd' ? 'checked' : ''}>
+          <span><b>Dólar BCV</b><small>Tasa oficial del día, se actualiza sola</small></span><em id="r-usd">…</em></label>
+        <label class="rate-opt"><input type="radio" name="mode" value="bcv_eur" ${b.rateMode === 'bcv_eur' ? 'checked' : ''}>
+          <span><b>Euro BCV</b><small>Para quienes cobran con la tasa del euro</small></span><em id="r-eur">…</em></label>
+        <label class="rate-opt"><input type="radio" name="mode" value="manual" ${b.rateMode === 'manual' ? 'checked' : ''}>
+          <span><b>Mi propia tasa</b><small>La escribes tú y la cambias cuando quieras</small></span></label>
+      </div>
+      <div class="field rate-manual" ${b.rateMode === 'manual' ? '' : 'hidden'}>
+        <label for="rate">Bs. por cada $</label>
+        <input id="rate" name="rate" inputmode="decimal" placeholder="Ej. 98,50" value="${b.manualRate ? esc(String(b.manualRate).replace('.', ',')) : ''}" autocomplete="off">
+        <div class="hint">Déjala vacía para mostrar tus precios solo en $.</div>
+      </div>
+      <p class="hint" id="r-date"></p>
+      <div class="actions" style="justify-content:flex-end">
+        <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
+        <button type="submit" class="btn">Guardar</button>
+      </div>
+    </form>`;
+  document.body.append(modal);
+  document.body.style.overflow = 'hidden';
+  const form = modal.querySelector('form');
+  const close = () => {
+    modal.remove();
+    document.body.style.overflow = '';
+    document.removeEventListener('keydown', onKey);
   };
-  $('#rate-edit')?.addEventListener('click', () => swap(true));
-  $('#rate-cancel')?.addEventListener('click', () => swap(false));
-  $('#rate-form')?.addEventListener('keydown', (e) => e.key === 'Escape' && swap(false));
-  $('#rate-form')?.addEventListener('submit', async (e) => {
+  const onKey = (e) => e.key === 'Escape' && close();
+  document.addEventListener('keydown', onKey);
+  modal.addEventListener('click', (e) => {
+    if (e.target === modal || e.target.closest('[data-close]')) close();
+  });
+  form.onchange = () => {
+    const manual = form.mode.value === 'manual';
+    modal.querySelector('.rate-manual').hidden = !manual;
+    if (manual) form.rate.focus();
+  };
+  api('/api/rates')
+    .then((r) => {
+      modal.querySelector('#r-usd').textContent = r.usd ? bs(r.usd) : 'no disponible';
+      modal.querySelector('#r-eur').textContent = r.eur ? bs(r.eur) : 'no disponible';
+      if (r.date) modal.querySelector('#r-date').textContent = `Tasas oficiales del BCV para el ${longDate(r.date)}.`;
+    })
+    .catch(() => {});
+
+  form.onsubmit = async (e) => {
     e.preventDefault();
-    const rate = parseDecimal(e.target.rate.value);
-    if (Number.isNaN(rate)) return toast('Escribe la tasa como un número, por ejemplo 98,50', 'err');
+    const mode = form.mode.value;
+    const body = { mode };
+    if (mode === 'manual') {
+      const rate = parseDecimal(form.rate.value);
+      if (Number.isNaN(rate)) return toast('Escribe la tasa como un número, por ejemplo 98,50', 'err');
+      body.rate = rate;
+    }
+    const btn = form.querySelector('[type=submit]');
+    btn.disabled = true;
     try {
-      const { business } = await api('/api/my/rate', { method: 'PUT', body: { rate } });
+      const { business } = await api('/api/my/rate', { method: 'PUT', body });
       state.biz = business;
-      toast(rate ? 'Tasa guardada: tus precios ya muestran el equivalente en Bs.' : 'Tasa borrada: tus precios se muestran solo en $.');
-      $('#rate-form').outerHTML = rateChip(business);
+      close();
+      toast(
+        mode === 'manual'
+          ? body.rate ? 'Tasa guardada: tus precios ya muestran el equivalente en Bs.' : 'Tasa borrada: tus precios se muestran solo en $.'
+          : `Listo: usarás el ${RATE_NAMES[mode].toLowerCase()} y se actualizará solo cada día.`,
+      );
+      $('#rate-box').outerHTML = rateChip(business);
       bindRate();
       if (state.tab === 'agenda') renderTab(); // los ingresos en Bs. dependen de la tasa
     } catch (err) {
+      btn.disabled = false;
       toast(err.message, 'err');
     }
-  });
+  };
+}
+
+function bindRate() {
+  $('#rate-edit')?.addEventListener('click', openRatePicker);
 }
 
 function renderShell() {
@@ -305,7 +382,7 @@ function renderTab() {
   const ticket = ++renderTicket;
   el.onsubmit = el.onclick = el.onchange = null; // cada pestaña pone sus propios manejadores
   el.innerHTML = '<div class="spinner"></div>';
-  ({ agenda: renderAgenda, servicios: renderServices, horario: renderHours, fotos: renderPhotos, perfil: renderProfile })[state.tab]?.(el, ticket)
+  ({ agenda: renderAgenda, servicios: renderServices, horario: renderHours, equipo: renderTeam, fotos: renderPhotos, perfil: renderProfile })[state.tab]?.(el, ticket)
     ?.catch((err) => {
       if (!stale(ticket)) el.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
     });
@@ -349,8 +426,8 @@ const AG_ICON = {
 
 function dayPill(d, today) {
   const wd = new Date(`${d.date}T12:00:00Z`).getUTCDay();
-  const badge = !d.open ? '<span class="ag-count off">cerrado</span>' : d.count ? `<span class="ag-count">${d.count}</span>` : '<span class="ag-count empty">·</span>';
-  return `<button type="button" class="ag-day ${d.date === state.date ? 'on' : ''} ${d.date === today ? 'today' : ''} ${d.open ? '' : 'closed'}" data-date="${d.date}">
+  const badge = d.blocked ? '<span class="ag-count off">bloq.</span>' : !d.open ? '<span class="ag-count off">cerrado</span>' : d.count ? `<span class="ag-count">${d.count}</span>` : '<span class="ag-count empty">·</span>';
+  return `<button type="button" class="ag-day ${d.date === state.date ? 'on' : ''} ${d.date === today ? 'today' : ''} ${d.open && !d.blocked ? '' : 'closed'}" data-date="${d.date}">
     <small>${WEEK_SHORT[wd]}</small><b>${Number(d.date.slice(8))}</b>${badge}</button>`;
 }
 
@@ -363,13 +440,21 @@ function statCard(icon, id, label, initial, d, sub = '') {
 async function renderAgenda(el, ticket) {
   const b = state.biz;
   const today = todayIn(b.tz);
-  const [{ appointments }, { days }, { services }] = await Promise.all([
+  const [{ appointments: all, blocks: allBlocks = [] }, { days }, { services }] = await Promise.all([
     api(`/api/my/appointments?date=${state.date}`),
     api(`/api/my/appointments/summary?from=${mondayOf(state.date)}&days=7`),
     api('/api/my/services'),
   ]);
   if (stale(ticket)) return;
   state.activeServices = services.filter((s) => s.active);
+
+  // Con equipo: filtro por profesional (cada uno atiende a una persona a la vez).
+  const team = activeStaff();
+  if (!team.some((s) => s.id === state.staffFilter)) state.staffFilter = null;
+  const filter = state.staffFilter;
+  const appointments = filter ? all.filter((a) => a.staffId === filter) : all;
+  const blocks = filter ? allBlocks.filter((x) => !x.staffId || x.staffId === filter) : allBlocks;
+  const seats = team.length ? (filter ? 1 : team.length) : b.capacity;
 
   const day = days.find((d) => d.date === state.date) ?? {};
   const live = appointments.filter((a) => a.status !== 'cancelada');
@@ -381,7 +466,7 @@ async function renderAgenda(el, ticket) {
   // Ocupación: minutos reservados frente a lo que el negocio puede atender ese día.
   const openMin = day.open ? toMinutes(day.close) - toMinutes(day.open) : 0;
   const bookedMin = counted.reduce((s, a) => s + toMinutes(a.end) - toMinutes(a.start), 0);
-  const occupancy = openMin ? Math.min(100, Math.round((bookedMin / (openMin * b.capacity)) * 100)) : 0;
+  const occupancy = openMin ? Math.min(100, Math.round((bookedMin / (openMin * seats)) * 100)) : 0;
   const next = isToday ? appointments.find((a) => a.status === 'confirmada' && toMinutes(a.start) >= nowMin) : null;
 
   el.innerHTML = `
@@ -400,6 +485,14 @@ async function renderAgenda(el, ticket) {
     </div>
 
     <h2 class="ag-title">${isToday ? `Hoy <span>· ${esc(longDate(state.date))}</span>` : esc(titleDate(state.date))}</h2>
+    ${
+      team.length
+        ? `<div class="staff-filter" role="group" aria-label="Ver la agenda de">
+            <button type="button" class="chip ${filter ? '' : 'on'}" data-staff-filter="">Todos</button>
+            ${team.map((s) => `<button type="button" class="chip ${filter === s.id ? 'on' : ''}" data-staff-filter="${s.id}">${esc(s.name)}</button>`).join('')}
+          </div>`
+        : ''
+    }
 
     <div class="stats stats4">
       ${statCard(AG_ICON.citas, 'st-live', 'citas', '0', 0)}
@@ -409,8 +502,8 @@ async function renderAgenda(el, ticket) {
     </div>
 
     <div class="ag-grid">
-      <div class="ag-main" id="appts">${timelineHtml(appointments, { isToday, nowMin, next, day, b })}</div>
-      <aside class="ag-side">${sideHtml({ isToday, nowMin, next, day, b })}</aside>
+      <div class="ag-main" id="appts">${timelineHtml(appointments, { isToday, nowMin, next, day, b, blocks })}</div>
+      <aside class="ag-side">${sideHtml({ isToday, nowMin, next, day, b, team })}</aside>
     </div>`;
 
   countUp($('#st-live'), live.length);
@@ -418,6 +511,7 @@ async function renderAgenda(el, ticket) {
   countUp($('#st-money'), expected, (n) => money(Math.round(n), b));
   countUp($('#st-busy'), occupancy, (n) => `${Math.round(n)} %`);
   $('.ag-day.on')?.scrollIntoView({ block: 'nearest', inline: 'center' });
+  bindPushCard();
 
   el.onclick = async (e) => {
     const dayBtn = e.target.closest('.ag-day');
@@ -430,6 +524,11 @@ async function renderAgenda(el, ticket) {
     const tabBtn = e.target.closest('[data-go-tab]');
     if (tabBtn) return $(`.ptab[data-tab="${tabBtn.dataset.goTab}"]`)?.click();
     if (e.target.closest('[data-copy-link]')) return $('#copy-link')?.click();
+    const sf = e.target.closest('[data-staff-filter]');
+    if (sf) {
+      state.staffFilter = Number(sf.dataset.staffFilter) || null;
+      return renderTab();
+    }
 
     const btn = e.target.closest('[data-status]');
     if (!btn) return;
@@ -450,8 +549,22 @@ async function renderAgenda(el, ticket) {
 }
 
 /** Lista del día con una marca de "Ahora" si es hoy, o un estado vacío que ayude. */
-function timelineHtml(appointments, { isToday, nowMin, next, day, b }) {
-  if (!appointments.length) {
+/** Fila gris de un bloqueo dentro de la agenda del día. */
+function blockRow(x, b) {
+  const when = x.allDay ? 'Todo el día' : `${esc(fmtTime(x.start, b))} – ${esc(fmtTime(x.end, b))}`;
+  return `<div class="ag-block">${ICON.lock}<b>${when}</b><span>${esc(x.reason || 'Bloqueado')}${x.staffName ? ` · ${esc(x.staffName)}` : ''}</span>
+    <button type="button" class="link-btn" data-go-tab="horario">Ver bloqueos</button></div>`;
+}
+
+function timelineHtml(appointments, { isToday, nowMin, next, day, b, blocks = [] }) {
+  const fullDay = blocks.some((x) => x.allDay && !x.staffId);
+  if (!appointments.length && fullDay) {
+    const x = blocks.find((y) => y.allDay && !y.staffId);
+    return `<div class="ag-empty reveal zoom"><span class="ag-empty-icon">${ICON.lock}</span><h3>Bloqueaste este día</h3>
+      <p>${esc(x.reason || 'Tus clientes no pueden agendar este día.')}</p>
+      <div class="actions"><button type="button" class="btn btn-ghost btn-sm" data-go-tab="horario">Ver bloqueos</button></div></div>`;
+  }
+  if (!appointments.length && !blocks.length) {
     let icon = AG_ICON.citas;
     let title = 'Aún no hay citas para este día';
     let text = 'Cuando un cliente agende desde tu página, aparecerá aquí al instante.';
@@ -470,22 +583,26 @@ function timelineHtml(appointments, { isToday, nowMin, next, day, b }) {
     return `<div class="ag-empty reveal zoom"><span class="ag-empty-icon">${icon}</span><h3>${title}</h3><p>${text}</p><div class="actions">${actions}</div></div>`;
   }
 
-  const rows = [];
+  const rows = blocks.filter((x) => x.allDay).map((x) => blockRow(x, b));
   let nowShown = !isToday;
   const nowRow = () => `<div class="ag-now"><span>Ahora · ${esc(fmtTime(hhmm(nowMin), b))}</span></div>`;
-  for (const [i, a] of appointments.entries()) {
-    if (!nowShown && toMinutes(a.start) > nowMin) {
+  const timed = [
+    ...appointments.map((a, i) => ({ at: toMinutes(a.start), html: () => apptCard(a, i, next?.id === a.id) })),
+    ...blocks.filter((x) => !x.allDay).map((x) => ({ at: toMinutes(x.start), html: () => blockRow(x, b) })),
+  ].sort((x, y) => x.at - y.at);
+  for (const item of timed) {
+    if (!nowShown && item.at > nowMin) {
       rows.push(nowRow());
       nowShown = true;
     }
-    rows.push(apptCard(a, i, next?.id === a.id));
+    rows.push(item.html());
   }
   if (!nowShown && day.open && nowMin < toMinutes(day.close)) rows.push(nowRow());
   return rows.join('');
 }
 
 /** Columna lateral: próxima cita, horario del día y atajo para compartir. */
-function sideHtml({ isToday, nowMin, next, day, b }) {
+function sideHtml({ isToday, nowMin, next, day, b, team = [] }) {
   const link = `${location.origin}/negocio?s=${encodeURIComponent(b.slug)}`;
   const shareText = `¡Hola! Ya puedes agendar tu cita en ${b.name} desde aquí, sin esperar respuesta: ${link}`;
   const nextCard = isToday
@@ -502,12 +619,17 @@ function sideHtml({ isToday, nowMin, next, day, b }) {
     : '';
   return `
     ${nextCard}
+    ${pushCardHtml()}
     <div class="side-card">
       <span class="side-label">${AG_ICON.clock} Horario de este día</span>
       ${
         day.open
           ? `<div class="side-big">${esc(fmtTime(day.open, b))} – ${esc(fmtTime(day.close, b))}</div>
-             <div class="muted small">Atiendes hasta ${b.capacity} ${b.capacity === 1 ? 'cliente' : 'clientes'} a la vez</div>`
+             <div class="muted small">${
+               team.length
+                 ? `${team.length} ${team.length === 1 ? 'profesional' : 'profesionales'} atendiendo`
+                 : `Atiendes hasta ${b.capacity} ${b.capacity === 1 ? 'cliente' : 'clientes'} a la vez`
+             }</div>`
           : '<div class="side-big">Cerrado</div>'
       }
       <button type="button" class="link-btn" data-go-tab="horario">Cambiar horario →</button>
@@ -551,6 +673,7 @@ function apptCard(a, i, isNext = false) {
         <div class="appt-meta">
           <span>${esc(a.serviceName)}</span>
           <span class="appt-price">${priceHtml(a.price, b)}</span>
+          ${a.staffName ? `<span class="appt-staff">con ${esc(a.staffName)}</span>` : ''}
           <span>${a.clientPhone ? esc(prettyPhone(a.clientPhone, b)) : 'sin celular'}</span>
         </div>
         ${a.note ? `<div class="small appt-note">📝 ${esc(a.note)}</div>` : ''}
@@ -578,6 +701,7 @@ function openAddAppointment(prefill = {}) {
           <select id="m-svc" name="serviceId">${services.map((s) => `<option value="${s.id}">${esc(s.name)} · ${esc(duration(s.duration))} · ${esc(money(s.price, b))}</option>`).join('')}</select></div>
         <div class="field"><label for="m-date">Día</label><input id="m-date" type="date" name="date" value="${state.date < today ? today : state.date}" min="${today}"></div>
       </div>
+      ${activeStaff().length ? '<div class="field"><label for="m-staff">Profesional</label><select id="m-staff" name="staffId"></select></div>' : ''}
       <div class="field"><label>Hora</label><div class="slots" id="m-slots"></div></div>
       <div class="field-row">
         <div class="field"><label for="m-name">Nombre del cliente</label><input id="m-name" name="name" autocomplete="off" required></div>
@@ -610,14 +734,24 @@ function openAddAppointment(prefill = {}) {
     }
   });
 
+  // Profesionales que hacen el servicio elegido ("Cualquiera" = el que esté libre).
+  const staffBox = form.elements.staffId;
+  function fillStaff(keep) {
+    if (!staffBox) return;
+    const list = activeStaff().filter((s) => staffDoes(s, form.serviceId.value));
+    staffBox.innerHTML = `<option value="">Cualquiera que esté libre</option>${list.map((s) => `<option value="${s.id}">${esc(s.name)}</option>`).join('')}`;
+    if (keep && list.some((s) => String(s.id) === String(keep))) staffBox.value = String(keep);
+  }
+
   let req = 0;
   async function loadSlots() {
     const mine = ++req;
     time = null;
     const box = modal.querySelector('#m-slots');
     box.innerHTML = '<div class="skel" style="height:40px"></div>'.repeat(4);
+    const staff = staffBox?.value ? `&staff=${staffBox.value}` : '';
     try {
-      const { slots } = await api(`/api/my/slots?service=${form.serviceId.value}&date=${form.date.value}`);
+      const { slots } = await api(`/api/my/slots?service=${form.serviceId.value}&date=${form.date.value}${staff}`);
       if (mine !== req) return;
       box.innerHTML = slots.length
         ? slots.map((t) => `<button type="button" class="slot" data-time="${t}">${esc(fmtTime(t, b))}</button>`).join('')
@@ -631,8 +765,13 @@ function openAddAppointment(prefill = {}) {
   if (prefill.date && prefill.date >= today) form.date.value = prefill.date;
   form.name.value = prefill.name ?? '';
   form.phone.value = prefill.phone ?? '';
-  form.serviceId.onchange = loadSlots;
+  fillStaff(prefill.staffId ?? (state.staffFilter || null));
+  form.serviceId.onchange = () => {
+    fillStaff(staffBox?.value);
+    loadSlots();
+  };
   form.date.onchange = loadSlots;
+  if (staffBox) staffBox.onchange = loadSlots;
   loadSlots().then(() => modal.querySelector(`.slot[data-time="${prefill.time}"]`)?.click());
   form.name.focus();
 
@@ -646,7 +785,10 @@ function openAddAppointment(prefill = {}) {
     try {
       await api('/api/my/appointments', {
         method: 'POST',
-        body: { serviceId: Number(form.serviceId.value), date: form.date.value, time, name: form.name.value, phone: form.phone.value, note: form.note.value },
+        body: {
+          serviceId: Number(form.serviceId.value), date: form.date.value, time, name: form.name.value, phone: form.phone.value, note: form.note.value,
+          staffId: staffBox?.value ? Number(staffBox.value) : null,
+        },
       });
       toast('Cita guardada');
       state.date = form.date.value;
@@ -807,15 +949,18 @@ function openVoiceAppointment() {
   async function understand(text) {
     cancelPending();
     const mine = turn;
-    const p = parseVoice(text, { services, today });
-    const d = { text, name: p.name, serviceId: p.serviceId, date: p.date, time: null, phone: p.phone, wanted: p.times, choices: [], choiceLabel: '', problem: '' };
+    const team = activeStaff();
+    const p = parseVoice(text, { services, today, staff: team });
+    // "con Pedro" solo vale si Pedro hace ese servicio.
+    const staffId = p.staffId && (!p.serviceId || staffDoes(team.find((s) => s.id === p.staffId), p.serviceId)) ? p.staffId : null;
+    const d = { text, name: p.name, serviceId: p.serviceId, date: p.date, time: null, phone: p.phone, staffId, wanted: p.times, choices: [], choiceLabel: '', problem: '' };
     body.innerHTML = '<div class="spinner"></div>';
 
     if (d.date && d.date < today) {
       d.problem = 'Ese día ya pasó.';
     } else if (d.serviceId && d.date && p.times.length) {
       try {
-        const res = await api(`/api/my/slots?service=${d.serviceId}&date=${d.date}`);
+        const res = await api(`/api/my/slots?service=${d.serviceId}&date=${d.date}${d.staffId ? `&staff=${d.staffId}` : ''}`);
         if (mine !== turn || closed) return;
         const slots = res.slots.filter(isHHMM);
         const free = p.times.filter((t) => slots.includes(t));
@@ -863,6 +1008,7 @@ function openVoiceAppointment() {
         ${row('Servicio', svc ? `${svc.name} · ${duration(svc.duration)}` : '', !!svc)}
         ${row('Día', d.date ? titleDate(d.date) : '', !!d.date)}
         ${row('Hora', d.time ? fmtTime(d.time, b) : '', !!d.time, timeFallback)}
+        ${activeStaff().length ? row('Con', activeStaff().find((s) => s.id === d.staffId)?.name ?? 'Quien esté libre', true) : ''}
         ${d.phone ? row('Celular', d.phone, true) : ''}
       </div>
       ${d.problem ? `<div class="error-msg" style="margin:12px 0 0">${esc(d.problem)}</div>` : ''}
@@ -917,7 +1063,7 @@ function openVoiceAppointment() {
     try {
       await api('/api/my/appointments', {
         method: 'POST',
-        body: { serviceId: d.serviceId, date: d.date, time: d.time, name: d.name, phone: d.phone, note: '' },
+        body: { serviceId: d.serviceId, date: d.date, time: d.time, name: d.name, phone: d.phone, note: '', staffId: d.staffId },
       });
       toast(`Cita de ${d.name} guardada`);
       state.date = d.date;
@@ -937,7 +1083,7 @@ function openVoiceAppointment() {
     const d = draft ?? { wanted: [] };
     close();
     const time = d.time ?? (d.wanted?.length === 1 ? d.wanted[0] : undefined);
-    openAddAppointment({ serviceId: d.serviceId, date: d.date, time, name: d.name, phone: d.phone });
+    openAddAppointment({ serviceId: d.serviceId, date: d.date, time, name: d.name, phone: d.phone, staffId: d.staffId });
   }
 
   modal.addEventListener('click', (e) => {
@@ -1059,7 +1205,9 @@ async function renderHours(el, ticket) {
         })
         .join('')}
       <div style="margin-top:18px"><button class="btn" type="submit">Guardar horario</button></div>
-    </form>`;
+    </form>
+    <div class="card form-card" style="margin-top:20px" id="blocks-card">${blocksCardHtml()}</div>`;
+  bindBlocks(ticket);
 
   const form = $('#hours-form');
   form.onchange = (e) => {
@@ -1078,6 +1226,305 @@ async function renderHours(el, ticket) {
       toast(err.message, 'err');
     }
   };
+}
+
+// ---------- Días u horas bloqueados ----------
+
+function blocksCardHtml() {
+  const today = todayIn(state.biz.tz);
+  const team = activeStaff();
+  return `
+    <h3 style="margin-top:0">Días libres y bloqueos</h3>
+    <p class="muted small" style="margin-top:0">Vacaciones, un feriado, el almuerzo o una diligencia: en ese tiempo nadie podrá reservar.</p>
+    <form id="block-form" novalidate>
+      <div class="seg" role="radiogroup" aria-label="Qué bloquear">
+        <label><input type="radio" name="kind" value="day" checked> Días completos</label>
+        <label><input type="radio" name="kind" value="hours"> Unas horas</label>
+      </div>
+      <div class="field-row">
+        <div class="field"><label for="bk-from">Desde</label><input id="bk-from" type="date" name="from" value="${today}" min="${today}" required></div>
+        <div class="field"><label for="bk-to">Hasta <span class="muted">(opcional)</span></label><input id="bk-to" type="date" name="to" min="${today}"></div>
+      </div>
+      <div class="field-row bk-hours" hidden>
+        <div class="field"><label for="bk-start">De</label><input id="bk-start" type="time" name="start" value="12:00"></div>
+        <div class="field"><label for="bk-end">A</label><input id="bk-end" type="time" name="end" value="13:00"></div>
+      </div>
+      <p class="hint bk-hours" hidden style="margin-top:-6px">Con varias fechas, esas horas se bloquean cada día (ideal para el almuerzo).</p>
+      <div class="field-row">
+        ${
+          team.length
+            ? `<div class="field"><label for="bk-staff">¿Para quién?</label><select id="bk-staff" name="staffId"><option value="">Todo el negocio</option>${team
+                .map((x) => `<option value="${x.id}">${esc(x.name)}</option>`)
+                .join('')}</select></div>`
+            : ''
+        }
+        <div class="field"><label for="bk-reason">Motivo <span class="muted">(opcional)</span></label><input id="bk-reason" name="reason" maxlength="80" placeholder="Ej.: Vacaciones, almuerzo, feriado"></div>
+      </div>
+      <button class="btn" type="submit">${ICON.lock} Bloquear</button>
+    </form>
+    <div id="blocks-list" class="blocks-list"><div class="skel" style="height:52px"></div></div>`;
+}
+
+function blockLine(x, b) {
+  const days = x.dateFrom === x.dateTo ? titleDate(x.dateFrom) : `${longDate(x.dateFrom)} al ${longDate(x.dateTo)}`;
+  const hours = x.allDay ? 'todo el día' : `${fmtTime(x.start, b)} – ${fmtTime(x.end, b)}${x.dateFrom === x.dateTo ? '' : ' cada día'}`;
+  return `<div class="block-line">
+    <span class="bl-ico">${ICON.lock}</span>
+    <div><b>${esc(days)}</b><span class="muted small">${esc(hours)}${x.staffName ? ` · ${esc(x.staffName)}` : ''}${x.reason ? ` · ${esc(x.reason)}` : ''}</span></div>
+    <button type="button" class="btn btn-ghost btn-sm" data-unblock="${x.id}">Quitar</button>
+  </div>`;
+}
+
+async function bindBlocks(ticket) {
+  const b = state.biz;
+  const form = $('#block-form');
+  const list = $('#blocks-list');
+  const load = async () => {
+    const { blocks } = await api('/api/my/blocks');
+    if (stale(ticket)) return;
+    list.innerHTML = blocks.length
+      ? blocks.map((x) => blockLine(x, b)).join('')
+      : '<p class="muted small" style="margin:14px 0 0">No tienes días ni horas bloqueados.</p>';
+  };
+  form.onchange = (e) => {
+    if (e.target.name === 'kind') for (const n of $$('.bk-hours', form)) n.hidden = form.kind.value !== 'hours';
+    if (e.target.name === 'from' && form.to.value && form.to.value < form.from.value) form.to.value = '';
+  };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const btn = form.querySelector('[type=submit]');
+    btn.disabled = true;
+    try {
+      const allDay = form.kind.value === 'day';
+      const { conflicts } = await api('/api/my/blocks', {
+        method: 'POST',
+        body: {
+          dateFrom: form.from.value, dateTo: form.to.value || form.from.value, allDay,
+          start: allDay ? null : form.start.value, end: allDay ? null : form.end.value,
+          staffId: form.elements.staffId?.value ? Number(form.elements.staffId.value) : null,
+          reason: form.reason.value,
+        },
+      });
+      toast(
+        conflicts
+          ? `Bloqueado. Ojo: ya tienes ${conflicts} ${conflicts === 1 ? 'cita' : 'citas'} en ese tiempo; no se cancelan solas, avísales.`
+          : 'Bloqueado: en ese tiempo nadie podrá reservar.',
+        conflicts ? 'err' : undefined,
+      );
+      form.reason.value = '';
+      form.to.value = '';
+      await load();
+    } catch (err) {
+      toast(err.message, 'err');
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  list.onclick = async (e) => {
+    const btn = e.target.closest('[data-unblock]');
+    if (!btn) return;
+    btn.disabled = true;
+    try {
+      await api(`/api/my/blocks/${btn.dataset.unblock}`, { method: 'DELETE' });
+      toast('Bloqueo quitado');
+      await load();
+    } catch (err) {
+      btn.disabled = false;
+      toast(err.message, 'err');
+    }
+  };
+  await load().catch((err) => {
+    if (!stale(ticket)) list.innerHTML = `<p class="muted small">${esc(err.message)}</p>`;
+  });
+}
+
+// ---------- Equipo (varios profesionales) ----------
+
+function staffRow(x, services) {
+  const all = !x.serviceIds;
+  return `
+    <form class="staff-row" data-id="${x.id ?? ''}">
+      <div class="staff-head">
+        <span class="staff-avatar" aria-hidden="true">${esc((x.name || '+').trim().charAt(0).toUpperCase())}</span>
+        <input name="name" value="${esc(x.name ?? '')}" placeholder="Nombre (ej. Pedro)" aria-label="Nombre del profesional" maxlength="60" required>
+        ${x.id ? `<label class="check"><input type="checkbox" name="active" ${x.active ? 'checked' : ''}> Atiende</label>` : ''}
+      </div>
+      <label class="check staff-all"><input type="checkbox" name="all" ${all ? 'checked' : ''}> Hace todos los servicios</label>
+      <div class="check-grid staff-svcs" ${all ? 'hidden' : ''}>
+        ${services.map((sv) => `<label><input type="checkbox" name="svc" value="${sv.id}" ${!all && x.serviceIds.includes(sv.id) ? 'checked' : ''}> ${esc(sv.name)}</label>`).join('')}
+      </div>
+      <div class="actions">
+        <button class="btn btn-sm" type="submit">${x.id ? 'Guardar' : 'Agregar'}</button>
+        ${x.id ? '<button class="btn btn-danger btn-sm" type="button" data-del-staff>Quitar</button>' : ''}
+      </div>
+    </form>`;
+}
+
+async function renderTeam(el, ticket) {
+  const [{ staff }, { services }] = await Promise.all([api('/api/my/staff'), api('/api/my/services')]);
+  if (stale(ticket)) return;
+  state.staff = staff;
+  const b = state.biz;
+  el.innerHTML = `
+    <div class="card form-card">
+      <h3 style="margin-top:0">Tu equipo</h3>
+      <p class="muted small" style="margin-top:0">Si trabajan varias personas, agrégalas: tus clientes podrán elegir con quién quieren la cita
+        y cada una tendrá su propia agenda. ${
+          staff.length ? '' : `Mientras no agregues a nadie, todo sigue como ahora (hasta ${b.capacity} ${b.capacity === 1 ? 'cliente' : 'clientes'} a la vez).`
+        }</p>
+      ${staff.map((x) => staffRow(x, services)).join('')}
+      <h3 style="margin:22px 0 8px">${staff.length ? 'Agregar otra persona' : 'Agregar a la primera persona'}</h3>
+      ${staffRow({}, services)}
+    </div>`;
+
+  el.onchange = (e) => {
+    if (e.target.name === 'all') e.target.closest('form').querySelector('.staff-svcs').hidden = e.target.checked;
+  };
+  el.onsubmit = async (e) => {
+    e.preventDefault();
+    const form = e.target;
+    const id = form.dataset.id;
+    const serviceIds = form.all.checked ? [] : $$('input[name=svc]:checked', form).map((i) => Number(i.value));
+    if (!form.all.checked && !serviceIds.length) return toast('Marca al menos un servicio, o «Hace todos los servicios».', 'err');
+    try {
+      await api(id ? `/api/my/staff/${id}` : '/api/my/staff', {
+        method: id ? 'PUT' : 'POST',
+        body: { name: form.name.value, serviceIds, active: id ? form.active.checked : true },
+      });
+      toast(id ? 'Guardado' : `${form.name.value.trim()} ya está en tu equipo`);
+      if (!stale(ticket)) renderTab();
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  };
+  el.onclick = async (e) => {
+    if (!e.target.matches('[data-del-staff]')) return;
+    const form = e.target.closest('form');
+    if (!confirm(`¿Quitar a ${form.name.value} del equipo? Sus citas ya agendadas se mantienen.`)) return;
+    try {
+      await api(`/api/my/staff/${form.dataset.id}`, { method: 'DELETE' });
+      toast('Quitado del equipo');
+      if (!stale(ticket)) renderTab();
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+  };
+}
+
+// ---------- Avisos de nuevas reservas ----------
+
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const installed = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+
+function pushCardHtml() {
+  if (!state.config.pushKey) return '';
+  return `<div class="side-card push-card" id="push-card"><span class="side-label">${ICON.bell} Avisos de citas</span><div id="push-body" class="small muted">…</div></div>`;
+}
+
+const keyBytes = (b64) => {
+  const s = atob((b64 + '='.repeat((4 - (b64.length % 4)) % 4)).replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(s, (c) => c.charCodeAt(0));
+};
+
+async function currentSubscription() {
+  const reg = await navigator.serviceWorker.getRegistration('/');
+  return reg ? reg.pushManager.getSubscription() : null;
+}
+
+async function bindPushCard() {
+  const box = $('#push-body');
+  if (!box) return;
+  const paint = (html) => {
+    if (document.contains(box)) box.innerHTML = html;
+  };
+  if (!pushSupported()) {
+    return paint(
+      isIOS && !installed()
+        ? 'En iPhone: toca <b>Compartir</b> y luego <b>«Agregar a inicio»</b>. Abre Turnito desde ese ícono y activa los avisos aquí.'
+        : 'Este navegador no permite avisos. En Android usa Chrome.',
+    );
+  }
+  if (Notification.permission === 'denied') {
+    return paint('Bloqueaste los avisos para esta página. Actívalos en los ajustes del navegador (Notificaciones) y vuelve aquí.');
+  }
+  let sub = null;
+  try {
+    sub = await currentSubscription();
+  } catch {}
+  if (sub && Notification.permission === 'granted') {
+    // Se reenvía por si el servidor la perdió (es idempotente).
+    api('/api/my/push', { method: 'POST', body: { subscription: sub.toJSON() } }).catch(() => {});
+    paint(`<p style="margin:6px 0 10px;color:var(--ok);font-weight:600">Activados en este dispositivo ✓</p>
+      <div class="actions"><button type="button" class="btn btn-ghost btn-sm" data-push="test">Probar</button>
+      <button type="button" class="link-btn" data-push="off">Desactivar</button></div>`);
+  } else {
+    paint(`<p style="margin:6px 0 10px">Recibe un aviso en este celular cada vez que un cliente reserve.</p>
+      <button type="button" class="btn btn-sm" data-push="on">${ICON.bell} Activar avisos</button>`);
+  }
+  $('#push-card').onclick = async (e) => {
+    const btn = e.target.closest('[data-push]');
+    if (!btn) return;
+    btn.disabled = true;
+    try {
+      if (btn.dataset.push === 'on') await enablePush();
+      else if (btn.dataset.push === 'off') {
+        const s = await currentSubscription();
+        if (s) {
+          await api('/api/my/push', { method: 'DELETE', body: { endpoint: s.endpoint } });
+          await s.unsubscribe();
+        }
+        toast('Avisos desactivados en este dispositivo');
+      } else {
+        const { sent } = await api('/api/my/push/test', { method: 'POST' });
+        toast(sent ? 'Aviso de prueba enviado. Debería llegarte en unos segundos.' : 'No se pudo enviar. Desactiva y vuelve a activar los avisos.', sent ? undefined : 'err');
+      }
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+    bindPushCard();
+  };
+}
+
+async function enablePush() {
+  const permission = await Notification.requestPermission();
+  if (permission !== 'granted') throw new Error('Sin permiso no podemos avisarte. Puedes activarlo luego en los ajustes del navegador.');
+  await navigator.serviceWorker.register('/sw.js', { scope: '/' });
+  const reg = await navigator.serviceWorker.ready;
+  const options = { userVisibleOnly: true, applicationServerKey: keyBytes(state.config.pushKey) };
+  let sub;
+  try {
+    sub = await reg.pushManager.subscribe(options);
+  } catch {
+    // Una suscripción vieja con otra clave impide crear la nueva: se quita y se reintenta.
+    await (await reg.pushManager.getSubscription())?.unsubscribe();
+    sub = await reg.pushManager.subscribe(options);
+  }
+  await api('/api/my/push', { method: 'POST', body: { subscription: sub.toJSON() } });
+  toast('¡Listo! Te avisaremos en este dispositivo cuando alguien reserve.');
+}
+
+/** Con el panel abierto: revisa cada minuto si entraron citas desde la web y avisa en pantalla. */
+async function watchNewBookings() {
+  let since = 0;
+  const check = async () => {
+    if (document.visibilityState !== 'visible') return;
+    try {
+      const { now, appointments } = await api(`/api/my/appointments/new?since=${since}`);
+      const first = since === 0;
+      since = now;
+      if (first || !appointments.length) return;
+      const b = state.biz;
+      for (const a of appointments) {
+        toast(`Nueva cita: ${a.clientName} · ${a.serviceName} · ${titleDate(a.date)}, ${fmtTime(a.start, b)}${a.staffName ? ` · con ${a.staffName}` : ''}`);
+      }
+      if (state.tab === 'agenda' && !document.querySelector('.modal')) renderTab();
+    } catch {}
+  };
+  await check();
+  setInterval(check, 60 * 1000);
+  document.addEventListener('visibilitychange', check);
 }
 
 // ---------- Fotos ----------

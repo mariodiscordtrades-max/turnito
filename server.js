@@ -6,9 +6,14 @@ import {
   db, COUNTRIES, CATEGORIES, DEFAULT_COUNTRY, PAYMENT_METHODS, CITIES, VE_MOBILE, paymentOptions,
   hashPassword, verifyPassword, DUMMY_HASH, createBusiness, refreshSearch, newCode, norm,
 } from './lib/db.js';
-import { toMin, fromMin, isHHMM, isDate, weekday, addDays, daysBetween, peakLoad, nowParts } from './lib/time.js';
+import { toMin, fromMin, isHHMM, isDate, weekday, addDays, daysBetween, nowParts } from './lib/time.js';
 import { sendEmail, resetEmail, emailEnabled, isProduction } from './lib/mail.js';
 import { saveImage, deleteImage, sniffImage, storageEnabled, uploadsDir } from './lib/storage.js';
+import { getRates, RATE_MODES } from './lib/rates.js';
+import { freeTimes, whoCanTake, pickStaff, dayClosed, blocksOn, parseServiceIds } from './lib/avail.js';
+import { pushEnabled, pushPublicKey, cleanSubscription, notifyBusiness } from './lib/push.js';
+import { negocioPage } from './lib/pages.js';
+import { waitUntil } from '@vercel/functions';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -49,6 +54,40 @@ app.use((req, res, next) => {
 });
 
 app.use(express.json({ limit: '50kb' }));
+
+// Página de un negocio con la vista previa para WhatsApp/Instagram (va antes de los archivos estáticos).
+app.get('/negocio', async (req, res) => {
+  let meta = {};
+  const slug = String(req.query.s ?? '').slice(0, 100);
+  if (slug) {
+    try {
+      const { query } = await db();
+      const b = await one(query, 'SELECT * FROM businesses WHERE slug = $1', [slug]);
+      if (b) meta = pageMeta(b, await one(query, 'SELECT MIN(price) AS p FROM services WHERE business_id = $1 AND active = 1 AND deleted = 0', [b.id]));
+    } catch (err) {
+      console.error('Vista previa del negocio:', err); // la página igual se muestra, con textos generales
+    }
+  }
+  res.set('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=600');
+  res.type('html').send(negocioPage(meta));
+});
+
+/** Título, descripción e imagen que ven WhatsApp, Instagram o Facebook al pegar el enlace. */
+function pageMeta(b, cheapest) {
+  const c = COUNTRIES[b.country];
+  const abs = (u) => (u && u.startsWith('/') ? `${APP_URL}${u}` : u);
+  const from = cheapest?.p != null
+    ? `Servicios desde ${new Intl.NumberFormat(c.locale, { style: 'currency', currency: c.currency, currencyDisplay: 'narrowSymbol', maximumFractionDigits: Number.isInteger(cheapest.p) ? 0 : 2 }).format(cheapest.p)}. `
+    : '';
+  const about = b.description ? `${b.description.replace(/\s+/g, ' ').trim().slice(0, 140)}${b.description.length > 140 ? '…' : ''} ` : '';
+  return {
+    title: `${b.name} · Agenda tu cita`,
+    description: `${CATEGORIES[b.category] ?? ''} en ${b.city}. ${about}${from}Reserva en línea en segundos.`.replace(/^ en /, ''),
+    image: abs(b.banner_url) || abs(b.avatar_url) || `${APP_URL}/img/og.png`,
+    imageAlt: b.name,
+    url: `${APP_URL}/negocio?s=${encodeURIComponent(b.slug)}`,
+  };
+}
 // En local servimos /public; en Vercel lo sirve su CDN directamente.
 app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
 // Fotos subidas en local (en Vercel se sirven desde Vercel Blob). Nombres únicos: caché larga.
@@ -86,6 +125,17 @@ app.use('/api', async (req, res, next) => {
     console.error('No se pudo conectar a la base de datos:', err);
     res.status(503).json({ error: 'El servicio no está disponible ahora mismo. Intenta en un momento.' });
   }
+});
+
+// Tasas oficiales del BCV para los negocios con tasa automática (en memoria unos minutos; ver lib/rates.js).
+let liveRates = null;
+app.use('/api', async (req, res, next) => {
+  try {
+    liveRates = await getRates(req.q);
+  } catch (err) {
+    console.error('Tasas:', err.message);
+  }
+  next();
 });
 
 // Que las respuestas de la API nunca se guarden en caché (contienen datos que cambian).
@@ -306,10 +356,27 @@ function publicBusiness(b) {
       .filter((k) => Object.hasOwn(paymentOptions(b.country), k))
       .map((k) => ({ key: k, label: paymentOptions(b.country)[k] })),
     paymentNotes: b.payment_notes || '',
-    usdRate: c.bolivares && b.usd_rate > 0 ? b.usd_rate : null,
-    usdRateAt: c.bolivares && b.usd_rate > 0 ? b.usd_rate_at : null,
+    ...rateFields(b, c),
     avatarUrl: b.avatar_url || null,
     bannerUrl: b.banner_url || null,
+  };
+}
+
+/**
+ * Tasa con la que se muestran los bolívares: la del BCV (dólar o euro) si el negocio eligió la automática,
+ * o la que escribió el dueño. Si el BCV no responde y nunca se obtuvo, se usa la del dueño.
+ */
+function rateFields(b, c) {
+  const mode = Object.hasOwn(RATE_MODES, b.rate_mode) ? b.rate_mode : 'manual';
+  const manual = b.usd_rate > 0 ? b.usd_rate : null;
+  if (!c.bolivares) return { usdRate: null, usdRateAt: null, rateMode: mode, rateSource: null, manualRate: null };
+  const auto = mode !== 'manual' ? liveRates?.[mode === 'bcv_eur' ? 'eur' : 'usd'] : null;
+  return {
+    usdRate: auto ? auto.rate : manual,
+    usdRateAt: auto ? auto.fetchedAt : manual ? b.usd_rate_at : null,
+    rateMode: mode,
+    rateSource: auto ? RATE_MODES[mode] : manual ? RATE_MODES.manual : null,
+    manualRate: manual,
   };
 }
 
@@ -330,42 +397,104 @@ async function getActiveService(q, bizId, serviceId) {
   );
 }
 
-const busyOn = (q, bizId, date, excludeId = 0) =>
-  q("SELECT start_min, end_min FROM appointments WHERE business_id = $1 AND date = $2 AND status != 'cancelada' AND id != $3", [
-    bizId, date, excludeId,
-  ]);
-
 const OWNER_MAX_DAYS = 180; // el negocio puede anotar citas más adelante que los clientes
 const OWNER_PAST_MIN = 30; // y una que empezó hace poco (alguien que llegó sin cita)
 
-/**
- * Horarios libres de un día para un servicio, respetando horario, citas y capacidad.
- * owner: reglas del panel del negocio (sin antelación mínima y con más días por delante).
- */
-async function freeSlots(q, biz, duration, date, hoursByDay, { owner = false } = {}) {
-  const now = nowParts(COUNTRIES[biz.country].tz);
-  const offset = daysBetween(now.date, date);
-  if (offset < 0 || offset > (owner ? OWNER_MAX_DAYS : MAX_DAYS_AHEAD)) return [];
-  const h = hoursByDay
-    ? hoursByDay.get(weekday(date))
-    : await one(q, 'SELECT open, close FROM hours WHERE business_id = $1 AND weekday = $2', [biz.id, weekday(date)]);
-  if (!h) return [];
+const activeStaff = (q, bizId) =>
+  q('SELECT * FROM staff WHERE business_id = $1 AND active = 1 AND deleted = 0 ORDER BY position, id', [bizId]);
+const publicStaff = (s) => ({
+  id: s.id,
+  name: s.name,
+  serviceIds: s.service_ids ? s.service_ids.split(',').map(Number) : null,
+  active: !!s.active,
+});
 
-  const busy = await busyOn(q, biz.id, date);
-  const earliest = (owner ? now.minutes - OWNER_PAST_MIN : now.minutes + LEAD_MIN) - offset * 1440;
-  return slotsFor(biz, duration, h, busy, earliest);
+/**
+ * Carga lo necesario para calcular la disponibilidad entre dos fechas (4 consultas en total, no una por día)
+ * y devuelve una función fecha → datos del día para lib/avail.js.
+ */
+async function loadAvail(q, biz, from, to) {
+  const [hours, appts, blocks, staff] = await Promise.all([
+    q('SELECT weekday, open, close FROM hours WHERE business_id = $1', [biz.id]),
+    q(
+      "SELECT id, date, start_min, end_min, staff_id FROM appointments WHERE business_id = $1 AND date BETWEEN $2 AND $3 AND status != 'cancelada'",
+      [biz.id, from, to],
+    ),
+    q('SELECT staff_id, date_from, date_to, start_min, end_min FROM blocks WHERE business_id = $1 AND date_from <= $3 AND date_to >= $2', [
+      biz.id, from, to,
+    ]),
+    activeStaff(q, biz.id),
+  ]);
+  const hoursByDay = new Map(hours.map((h) => [h.weekday, h]));
+  const apptsByDate = new Map();
+  for (const a of appts) {
+    if (!apptsByDate.has(a.date)) apptsByDate.set(a.date, []);
+    apptsByDate.get(a.date).push(a);
+  }
+  const team = staff.map((s) => ({ id: s.id, name: s.name, services: parseServiceIds(s.service_ids) }));
+  return (date) => ({
+    capacity: biz.capacity,
+    hours: hoursByDay.get(weekday(date)) ?? null,
+    appts: apptsByDate.get(date) ?? [],
+    blocks: blocksOn(blocks, date),
+    staff: team,
+  });
 }
 
-/** Cálculo puro de horarios libres (sin consultas). earliest: minuto mínimo del día, ya con la antelación. */
-function slotsFor(biz, duration, h, busy, earliest) {
-  const open = toMin(h.open);
-  const close = toMin(h.close);
-  const out = [];
-  for (let t = open; t + duration <= close; t += STEP_MIN) {
-    if (t < earliest) continue;
-    if (peakLoad(busy, t, t + duration) < biz.capacity) out.push(fromMin(t));
+/** Primer minuto reservable de un día (con la antelación), o null si el día está fuera de rango. */
+function earliestFor(biz, date, owner) {
+  const now = nowParts(COUNTRIES[biz.country].tz);
+  const offset = daysBetween(now.date, date);
+  if (offset < 0 || offset > (owner ? OWNER_MAX_DAYS : MAX_DAYS_AHEAD)) return null;
+  return (owner ? now.minutes - OWNER_PAST_MIN : now.minutes + LEAD_MIN) - offset * 1440;
+}
+
+/**
+ * Horarios libres de un día para un servicio (horario, citas, bloqueos y profesionales).
+ * owner: reglas del panel del negocio (sin antelación mínima y con más días por delante).
+ * staffId: solo las horas de ese profesional (null = cualquiera).
+ */
+async function freeSlots(q, biz, svc, date, { owner = false, staffId = null } = {}) {
+  const earliest = earliestFor(biz, date, owner);
+  if (earliest === null) return [];
+  const day = (await loadAvail(q, biz, date, date))(date);
+  return freeTimes(day, { duration: svc.duration_min, serviceId: svc.id, staffId, earliest, step: STEP_MIN });
+}
+
+/**
+ * Comprueba (dentro de la transacción, con el negocio bloqueado) que la hora sigue libre y decide
+ * quién atiende. Devuelve { staffId, staffName } o lanza 409.
+ */
+async function reserveSlot(q, biz, svc, date, time, { owner = false, staffId = null } = {}) {
+  const earliest = earliestFor(biz, date, owner);
+  const day = earliest === null ? null : (await loadAvail(q, biz, date, date))(date);
+  if (day && staffId && !day.staff.some((s) => s.id === staffId)) {
+    if (day.staff.length) fail(400, 'Ese profesional ya no está disponible. Elige otro.');
+    staffId = null; // el negocio dejó de usar profesionales
   }
-  return out;
+  const free = day ? freeTimes(day, { duration: svc.duration_min, serviceId: svc.id, staffId, earliest, step: STEP_MIN }) : [];
+  if (!free.includes(time)) fail(409, owner ? 'Esa hora ya no está libre. Elige otra.' : 'Ese horario acaba de ocuparse. Elige otro, por favor.');
+  const start = toMin(time);
+  const who = whoCanTake(day, start, start + svc.duration_min, { serviceId: svc.id, staffId });
+  if (who === null) return { staffId: null, staffName: '' };
+  const id = staffId ?? pickStaff(day, who);
+  return { staffId: id, staffName: day.staff.find((s) => s.id === id).name };
+}
+
+/** "16:30" → "4:30 pm" en países con reloj de 12 horas. */
+function timeLabel(min, country) {
+  const t = fromMin(min);
+  if (!COUNTRIES[country].clock12) return t;
+  const h = Math.floor(min / 60);
+  return `${h % 12 || 12}:${t.slice(3)} ${h < 12 ? 'am' : 'pm'}`;
+}
+
+/** "hoy", "mañana" o "sáb 12 dic". */
+function dayLabel(date, country) {
+  const today = nowParts(COUNTRIES[country].tz).date;
+  if (date === today) return 'hoy';
+  if (date === addDays(today, 1)) return 'mañana';
+  return new Date(`${date}T12:00:00Z`).toLocaleDateString('es-VE', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }).replace(/\./g, '');
 }
 
 function appointmentView(a, biz) {
@@ -378,6 +507,7 @@ function appointmentView(a, biz) {
     start: fromMin(a.start_min),
     end: fromMin(a.end_min),
     serviceName: a.service_name,
+    staffName: a.staff_name || '',
     price: a.price,
     clientName: a.client_name,
     note: a.note,
@@ -398,6 +528,17 @@ app.get('/api/config', (req, res) => {
     passwordReset: emailEnabled || !isProduction, // en producción solo si hay servicio de correo
     photos: storageEnabled,
     maxGallery: MAX_GALLERY,
+    pushKey: pushEnabled ? pushPublicKey : null,
+  });
+});
+
+// Tasas oficiales del BCV de hoy (para elegir la tasa automática en el panel).
+app.get('/api/rates', (req, res) => {
+  res.json({
+    usd: liveRates?.usd.rate ?? null,
+    eur: liveRates?.eur.rate ?? null,
+    date: liveRates?.usd.date || null,
+    fetchedAt: liveRates?.usd.fetchedAt ?? null,
   });
 });
 
@@ -425,40 +566,32 @@ app.get('/api/businesses', async (req, res) => {
 
 app.get('/api/businesses/:slug', async (req, res) => {
   const b = await getBusinessBySlug(req.q, req.params.slug);
-  const [services, hours, gallery] = await Promise.all([
+  const [services, hours, gallery, staff] = await Promise.all([
     req.q('SELECT * FROM services WHERE business_id = $1 AND active = 1 AND deleted = 0 ORDER BY price', [b.id]),
     req.q('SELECT weekday, open, close FROM hours WHERE business_id = $1 ORDER BY weekday', [b.id]),
     req.q('SELECT * FROM gallery WHERE business_id = $1 ORDER BY position, id', [b.id]),
+    activeStaff(req.q, b.id),
   ]);
-  res.json({ business: publicBusiness(b), services: services.map(publicService), hours, gallery: gallery.map(publicPhoto) });
+  res.json({
+    business: publicBusiness(b),
+    services: services.map(publicService),
+    hours,
+    gallery: gallery.map(publicPhoto),
+    staff: staff.map(({ id, name, service_ids }) => ({ id, name, serviceIds: publicStaff({ service_ids }).serviceIds })),
+  });
 });
 
 app.get('/api/businesses/:slug/days', async (req, res) => {
   const b = await getBusinessBySlug(req.q, req.params.slug);
   const svc = await getActiveService(req.q, b.id, req.query.service);
+  const staffId = toId(req.query.staff) || null;
   const now = nowParts(COUNTRIES[b.country].tz);
-  const last = addDays(now.date, MAX_DAYS_AHEAD);
-
-  // Dos consultas en total (no una por día): por red, cada consulta cuesta.
-  const [hours, appts] = await Promise.all([
-    req.q('SELECT weekday, open, close FROM hours WHERE business_id = $1', [b.id]),
-    req.q(
-      "SELECT date, start_min, end_min FROM appointments WHERE business_id = $1 AND date BETWEEN $2 AND $3 AND status != 'cancelada'",
-      [b.id, now.date, last],
-    ),
-  ]);
-  const hoursByDay = new Map(hours.map((h) => [h.weekday, h]));
-  const busyByDate = new Map();
-  for (const a of appts) {
-    if (!busyByDate.has(a.date)) busyByDate.set(a.date, []);
-    busyByDate.get(a.date).push(a);
-  }
-
+  const dayOf = await loadAvail(req.q, b, now.date, addDays(now.date, MAX_DAYS_AHEAD));
   const days = [];
   for (let i = 0; i <= MAX_DAYS_AHEAD; i++) {
     const date = addDays(now.date, i);
-    const h = hoursByDay.get(weekday(date));
-    const free = h ? slotsFor(b, svc.duration_min, h, busyByDate.get(date) ?? [], now.minutes + LEAD_MIN - i * 1440).length : 0;
+    const earliest = now.minutes + LEAD_MIN - i * 1440;
+    const free = freeTimes(dayOf(date), { duration: svc.duration_min, serviceId: svc.id, staffId, earliest, step: STEP_MIN }).length;
     days.push({ date, free });
   }
   res.json({ days });
@@ -468,7 +601,7 @@ app.get('/api/businesses/:slug/slots', async (req, res) => {
   const b = await getBusinessBySlug(req.q, req.params.slug);
   const svc = await getActiveService(req.q, b.id, req.query.service);
   if (!isDate(req.query.date)) fail(400, 'Fecha no válida');
-  res.json({ slots: await freeSlots(req.q, b, svc.duration_min, req.query.date) });
+  res.json({ slots: await freeSlots(req.q, b, svc, req.query.date, { staffId: toId(req.query.staff) || null }) });
 });
 
 app.post('/api/businesses/:slug/appointments', async (req, res) => {
@@ -480,7 +613,7 @@ app.post('/api/businesses/:slug/appointments', async (req, res) => {
   const phone = normPhone(req.body.phone, found.country);
   const note = text(req.body.note, { field: 'La nota', max: 300 });
 
-  const code = await req.tx(async (q) => {
+  const booked = await req.tx(async (q) => {
     // Bloquea el negocio y relee negocio y servicio ya bloqueados: dos reservas simultáneas
     // se atienden una detrás de otra y ven la capacidad y los servicios vigentes.
     const b = await lockBiz(q, found.id);
@@ -497,20 +630,28 @@ app.post('/api/businesses/:slug/appointments', async (req, res) => {
     if (active >= MAX_ACTIVE_PER_PHONE) {
       fail(429, `Ya tienes ${active} citas próximas en este negocio. Cancela alguna para reservar otra.`);
     }
-    if (!(await freeSlots(q, b, svc.duration_min, date)).includes(time)) {
-      fail(409, 'Ese horario acaba de ocuparse. Elige otro, por favor.');
-    }
+    const who = await reserveSlot(q, b, svc, date, time, { staffId: toId(req.body.staffId) || null });
     const start = toMin(time);
     const newOne = newCode();
     await q(
-      `INSERT INTO appointments (code, business_id, service_id, service_name, price, client_name, client_phone, note, date, start_min, end_min, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-      [newOne, b.id, svc.id, svc.name, svc.price, name, phone, note, date, start, start + svc.duration_min, Date.now()],
+      `INSERT INTO appointments (code, business_id, service_id, service_name, price, client_name, client_phone, note, date, start_min, end_min, created_at, staff_id, staff_name, source)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'web')`,
+      [newOne, b.id, svc.id, svc.name, svc.price, name, phone, note, date, start, start + svc.duration_min, Date.now(), who.staffId, who.staffName],
     );
-    return newOne;
+    return { code: newOne, b, svc, start, staffName: who.staffName };
   });
 
-  res.status(201).json({ code });
+  // Aviso al celular del dueño. No retrasa la respuesta: en Vercel sigue corriendo después (waitUntil).
+  const { b, svc, start, staffName } = booked;
+  waitUntil(
+    notifyBusiness(req.q, b.id, {
+      title: `Nueva cita · ${dayLabel(date, b.country)}, ${timeLabel(start, b.country)}`,
+      body: `${name} · ${svc.name}${staffName ? ` con ${staffName}` : ''}`,
+      url: `/panel?tab=agenda&fecha=${date}`,
+      tag: `cita-${booked.code}`,
+    }),
+  );
+  res.status(201).json({ code: booked.code });
 });
 
 app.get('/api/appointments/:code', async (req, res) => {
@@ -860,17 +1001,26 @@ app.delete('/api/my/gallery/:id', requireBusiness, async (req, res) => {
   res.json({ ok: true });
 });
 
-// Tasa del día (bolívares por dólar) que el negocio usa para mostrar el equivalente en Bs. Vacía = no mostrar Bs.
+// Tasa para mostrar el equivalente en Bs.: la que escribe el dueño (manual) o la oficial del BCV (dólar o euro),
+// que se actualiza sola. Con la manual vacía no se muestran Bs.
 app.put('/api/my/rate', requireBusiness, async (req, res) => {
   if (!COUNTRIES[req.biz.country].bolivares) fail(400, 'La tasa solo aplica a negocios en Venezuela');
-  const raw = req.body.rate;
-  const rate = raw === null || raw === '' ? null : Number(raw);
-  if (rate !== null && (!Number.isFinite(rate) || rate <= 0 || rate > 1e9)) fail(400, 'Escribe la tasa como un número, por ejemplo 98,50');
-  const row = await one(
-    req.q,
-    'UPDATE businesses SET usd_rate = $1, usd_rate_at = $2 WHERE id = $3 RETURNING *',
-    [rate === null ? null : Math.round(rate * 10000) / 10000, rate === null ? null : Date.now(), req.biz.id],
-  );
+  const mode = req.body.mode === undefined ? 'manual' : String(req.body.mode); // panel viejo: solo envía la tasa
+  if (!Object.hasOwn(RATE_MODES, mode)) fail(400, 'Elige una tasa válida');
+  if (mode !== 'manual' && !liveRates) fail(503, 'No pudimos consultar la tasa del BCV ahora mismo. Intenta en unos minutos o escribe tu tasa.');
+  let row;
+  if (mode === 'manual' && req.body.rate !== undefined) {
+    const raw = req.body.rate;
+    const rate = raw === null || raw === '' ? null : Number(raw);
+    if (rate !== null && (!Number.isFinite(rate) || rate <= 0 || rate > 1e9)) fail(400, 'Escribe la tasa como un número, por ejemplo 98,50');
+    row = await one(
+      req.q,
+      "UPDATE businesses SET rate_mode = 'manual', usd_rate = $1, usd_rate_at = $2 WHERE id = $3 RETURNING *",
+      [rate === null ? null : Math.round(rate * 10000) / 10000, rate === null ? null : Date.now(), req.biz.id],
+    );
+  } else {
+    row = await one(req.q, 'UPDATE businesses SET rate_mode = $1 WHERE id = $2 RETURNING *', [mode, req.biz.id]);
+  }
   res.json({ business: publicBusiness(row) });
 });
 
@@ -971,7 +1121,7 @@ app.get('/api/my/appointments/summary', requireBusiness, async (req, res) => {
   const from = isDate(req.query.from) ? req.query.from : nowParts(COUNTRIES[req.biz.country].tz).date;
   const days = int(req.query.days ?? 7, { field: 'Los días', min: 1, max: 42 });
   const to = addDays(from, days - 1);
-  const [rows, hours] = await Promise.all([
+  const [rows, hours, fullBlocks] = await Promise.all([
     req.q(
       `SELECT date, COUNT(*)::int AS n, COALESCE(SUM(price), 0) AS revenue
        FROM appointments WHERE business_id = $1 AND date BETWEEN $2 AND $3 AND status NOT IN ('cancelada', 'no_asistio')
@@ -979,6 +1129,10 @@ app.get('/api/my/appointments/summary', requireBusiness, async (req, res) => {
       [req.biz.id, from, to],
     ),
     req.q('SELECT weekday, open, close FROM hours WHERE business_id = $1', [req.biz.id]),
+    req.q(
+      'SELECT date_from, date_to FROM blocks WHERE business_id = $1 AND staff_id IS NULL AND start_min IS NULL AND date_from <= $3 AND date_to >= $2',
+      [req.biz.id, from, to],
+    ),
   ]);
   const byDate = new Map(rows.map((r) => [r.date, r]));
   const byWd = new Map(hours.map((h) => [h.weekday, h]));
@@ -986,7 +1140,8 @@ app.get('/api/my/appointments/summary', requireBusiness, async (req, res) => {
     days: Array.from({ length: days }, (_, i) => {
       const date = addDays(from, i);
       const h = byWd.get(weekday(date));
-      return { date, count: byDate.get(date)?.n ?? 0, revenue: byDate.get(date)?.revenue ?? 0, open: h?.open ?? null, close: h?.close ?? null };
+      const blocked = fullBlocks.some((x) => x.date_from <= date && x.date_to >= date);
+      return { date, count: byDate.get(date)?.n ?? 0, revenue: byDate.get(date)?.revenue ?? 0, open: h?.open ?? null, close: h?.close ?? null, blocked };
     }),
   });
 });
@@ -995,7 +1150,7 @@ app.get('/api/my/appointments/summary', requireBusiness, async (req, res) => {
 app.get('/api/my/slots', requireBusiness, async (req, res) => {
   const svc = await getActiveService(req.q, req.biz.id, req.query.service);
   if (!isDate(req.query.date)) fail(400, 'Fecha no válida');
-  res.json({ slots: await freeSlots(req.q, req.biz, svc.duration_min, req.query.date, null, { owner: true }) });
+  res.json({ slots: await freeSlots(req.q, req.biz, svc, req.query.date, { owner: true, staffId: toId(req.query.staff) || null }) });
 });
 
 // Cita anotada por el negocio (cliente que llamó, escribió o llegó sin cita). El celular es opcional.
@@ -1010,15 +1165,13 @@ app.post('/api/my/appointments', requireBusiness, async (req, res) => {
   const appt = await req.tx(async (q) => {
     const b = await lockBiz(q, req.biz.id);
     const svc = await getActiveService(q, b.id, req.body.serviceId);
-    if (!(await freeSlots(q, b, svc.duration_min, date, null, { owner: true })).includes(time)) {
-      fail(409, 'Esa hora ya no está libre. Elige otra.');
-    }
+    const who = await reserveSlot(q, b, svc, date, time, { owner: true, staffId: toId(req.body.staffId) || null });
     const start = toMin(time);
     return one(
       q,
-      `INSERT INTO appointments (code, business_id, service_id, service_name, price, client_name, client_phone, note, date, start_min, end_min, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12) RETURNING id, code`,
-      [newCode(), b.id, svc.id, svc.name, svc.price, name, phone, note, date, start, start + svc.duration_min, Date.now()],
+      `INSERT INTO appointments (code, business_id, service_id, service_name, price, client_name, client_phone, note, date, start_min, end_min, created_at, staff_id, staff_name, source)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'panel') RETURNING id, code`,
+      [newCode(), b.id, svc.id, svc.name, svc.price, name, phone, note, date, start, start + svc.duration_min, Date.now(), who.staffId, who.staffName],
     );
   });
   res.status(201).json({ id: appt.id, code: appt.code });
@@ -1026,9 +1179,17 @@ app.post('/api/my/appointments', requireBusiness, async (req, res) => {
 
 app.get('/api/my/appointments', requireBusiness, async (req, res) => {
   const date = isDate(req.query.date) ? req.query.date : nowParts(COUNTRIES[req.biz.country].tz).date;
-  const rows = await req.q('SELECT * FROM appointments WHERE business_id = $1 AND date = $2 ORDER BY start_min, id', [req.biz.id, date]);
+  const [rows, blocks] = await Promise.all([
+    req.q('SELECT * FROM appointments WHERE business_id = $1 AND date = $2 ORDER BY start_min, id', [req.biz.id, date]),
+    req.q(
+      `SELECT b.*, s.name AS staff_name FROM blocks b LEFT JOIN staff s ON s.id = b.staff_id
+       WHERE b.business_id = $1 AND b.date_from <= $2 AND b.date_to >= $2 ORDER BY b.start_min NULLS FIRST, b.id`,
+      [req.biz.id, date],
+    ),
+  ]);
   res.json({
     date,
+    blocks: blocks.map(blockView),
     appointments: rows.map((a) => ({
       id: a.id,
       code: a.code,
@@ -1041,6 +1202,9 @@ app.get('/api/my/appointments', requireBusiness, async (req, res) => {
       clientName: a.client_name,
       clientPhone: a.client_phone,
       note: a.note,
+      staffId: a.staff_id,
+      staffName: a.staff_name,
+      source: a.source,
     })),
   });
 });
@@ -1060,14 +1224,210 @@ app.patch('/api/my/appointments/:id', requireBusiness, async (req, res) => {
     // Sacar una cita de "cancelada" (a cualquier otro estado) vuelve a ocupar su hueco:
     // no puede pasarse de la capacidad si entretanto lo tomó otra persona.
     if (a.status === 'cancelada' && status !== 'cancelada') {
-      const busy = await busyOn(q, biz.id, a.date, a.id);
-      if (peakLoad(busy, a.start_min, a.end_min) >= biz.capacity) {
-        fail(409, 'Ese horario ya está ocupado por otra cita');
-      }
+      const day = (await loadAvail(q, biz, a.date, a.date))(a.date);
+      const own = day.staff.some((s) => s.id === a.staff_id) ? a.staff_id : null;
+      const who = whoCanTake(day, a.start_min, a.end_min, { serviceId: own ? null : a.service_id, staffId: own, excludeId: a.id });
+      if (who !== null && !who.length) fail(409, 'Ese horario ya está ocupado o bloqueado');
     }
     await q('UPDATE appointments SET status = $1 WHERE id = $2', [status, a.id]);
   });
   res.json({ ok: true });
+});
+
+// ---------- Profesionales ----------
+
+const MAX_STAFF = 20;
+
+async function staffInput(q, bizId, body) {
+  const name = text(body.name, { field: 'El nombre', min: 2, max: 60 });
+  let ids = '';
+  if (Array.isArray(body.serviceIds) && body.serviceIds.length) {
+    const mine = new Set((await q('SELECT id FROM services WHERE business_id = $1 AND deleted = 0', [bizId])).map((r) => r.id));
+    const chosen = [...new Set(body.serviceIds.map(toId))].filter((id) => mine.has(id)).sort((a, b) => a - b);
+    if (!chosen.length) fail(400, 'Elige al menos un servicio');
+    ids = chosen.join(',');
+  }
+  return { name, ids, active: body.active === false ? 0 : 1 };
+}
+
+app.get('/api/my/staff', requireBusiness, async (req, res) => {
+  const rows = await req.q('SELECT * FROM staff WHERE business_id = $1 AND deleted = 0 ORDER BY position, id', [req.biz.id]);
+  res.json({ staff: rows.map(publicStaff) });
+});
+
+app.post('/api/my/staff', requireBusiness, async (req, res) => {
+  const row = await req.tx(async (q) => {
+    await lockBiz(q, req.biz.id);
+    const s = await staffInput(q, req.biz.id, req.body);
+    const { n } = await one(q, 'SELECT COUNT(*)::int AS n FROM staff WHERE business_id = $1 AND deleted = 0', [req.biz.id]);
+    if (n >= MAX_STAFF) fail(400, `Puedes tener hasta ${MAX_STAFF} profesionales`);
+    return one(
+      q,
+      'INSERT INTO staff (business_id, name, service_ids, active, position) VALUES ($1, $2, $3, $4, $5) RETURNING *',
+      [req.biz.id, s.name, s.ids, s.active, Date.now()],
+    );
+  });
+  res.status(201).json({ staff: publicStaff(row) });
+});
+
+app.put('/api/my/staff/:id', requireBusiness, async (req, res) => {
+  const row = await req.tx(async (q) => {
+    await lockBiz(q, req.biz.id);
+    const s = await staffInput(q, req.biz.id, req.body);
+    return (
+      (await one(
+        q,
+        'UPDATE staff SET name = $1, service_ids = $2, active = $3 WHERE id = $4 AND business_id = $5 AND deleted = 0 RETURNING *',
+        [s.name, s.ids, s.active, toId(req.params.id), req.biz.id],
+      )) ?? fail(404, 'Profesional no encontrado')
+    );
+  });
+  res.json({ staff: publicStaff(row) });
+});
+
+// Borrado lógico: sus citas se conservan (y siguen ocupando un lugar en la agenda).
+app.delete('/api/my/staff/:id', requireBusiness, async (req, res) => {
+  await req.tx(async (q) => {
+    await lockBiz(q, req.biz.id);
+    const rows = await q('UPDATE staff SET deleted = 1, active = 0 WHERE id = $1 AND business_id = $2 AND deleted = 0 RETURNING id', [
+      toId(req.params.id), req.biz.id,
+    ]);
+    if (!rows.length) fail(404, 'Profesional no encontrado');
+  });
+  res.json({ ok: true });
+});
+
+// ---------- Días u horas bloqueados (vacaciones, feriados, almuerzo, una diligencia…) ----------
+
+const MAX_BLOCKS = 200;
+const blockView = (b) => ({
+  id: b.id,
+  dateFrom: b.date_from,
+  dateTo: b.date_to,
+  allDay: b.start_min == null,
+  start: b.start_min == null ? null : fromMin(b.start_min),
+  end: b.end_min == null ? null : fromMin(b.end_min),
+  staffId: b.staff_id,
+  staffName: b.staff_name ?? '',
+  reason: b.reason,
+});
+
+app.get('/api/my/blocks', requireBusiness, async (req, res) => {
+  const today = nowParts(COUNTRIES[req.biz.country].tz).date;
+  const rows = await req.q(
+    `SELECT b.*, s.name AS staff_name FROM blocks b LEFT JOIN staff s ON s.id = b.staff_id
+     WHERE b.business_id = $1 AND b.date_to >= $2 ORDER BY b.date_from, b.start_min NULLS FIRST, b.id`,
+    [req.biz.id, today],
+  );
+  res.json({ blocks: rows.map(blockView) });
+});
+
+app.post('/api/my/blocks', requireBusiness, async (req, res) => {
+  const from = req.body.dateFrom;
+  const to = req.body.dateTo || from;
+  if (!isDate(from) || !isDate(to) || to < from) fail(400, 'Revisa las fechas: la primera debe ser antes de la última');
+  if (daysBetween(from, to) > 366) fail(400, 'Un bloqueo puede durar como máximo un año');
+  const today = nowParts(COUNTRIES[req.biz.country].tz).date;
+  if (to < today) fail(400, 'Esas fechas ya pasaron');
+  let start = null;
+  let end = null;
+  if (!req.body.allDay) {
+    if (!isHHMM(req.body.start) || !isHHMM(req.body.end) || toMin(req.body.start) >= toMin(req.body.end)) {
+      fail(400, 'Revisa las horas: el inicio debe ser antes del final');
+    }
+    start = toMin(req.body.start);
+    end = toMin(req.body.end);
+  }
+  const reason = text(req.body.reason, { field: 'El motivo', max: 80 });
+  const staffId = toId(req.body.staffId) || null;
+
+  const result = await req.tx(async (q) => {
+    await lockBiz(q, req.biz.id);
+    if (staffId && !(await one(q, 'SELECT id FROM staff WHERE id = $1 AND business_id = $2 AND deleted = 0', [staffId, req.biz.id]))) {
+      fail(400, 'Ese profesional no existe');
+    }
+    const { n } = await one(q, 'SELECT COUNT(*)::int AS n FROM blocks WHERE business_id = $1 AND date_to >= $2', [req.biz.id, today]);
+    if (n >= MAX_BLOCKS) fail(400, 'Tienes demasiados bloqueos. Borra alguno que ya no necesites.');
+    const row = await one(
+      q,
+      `INSERT INTO blocks (business_id, staff_id, date_from, date_to, start_min, end_min, reason, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING *`,
+      [req.biz.id, staffId, from, to, start, end, reason, Date.now()],
+    );
+    // Citas ya agendadas que caen dentro: no se cancelan solas, pero el dueño debe saberlo.
+    const appts = await q(
+      "SELECT start_min, end_min, staff_id FROM appointments WHERE business_id = $1 AND date BETWEEN $2 AND $3 AND status = 'confirmada'",
+      [req.biz.id, from < today ? today : from, to],
+    );
+    const s0 = start ?? 0;
+    const e0 = end ?? 1440;
+    const conflicts = appts.filter((a) => a.start_min < e0 && a.end_min > s0 && (!staffId || a.staff_id === staffId)).length;
+    return { row, conflicts };
+  });
+  res.status(201).json({ block: blockView(result.row), conflicts: result.conflicts });
+});
+
+app.delete('/api/my/blocks/:id', requireBusiness, async (req, res) => {
+  const rows = await req.q('DELETE FROM blocks WHERE id = $1 AND business_id = $2 RETURNING id', [toId(req.params.id), req.biz.id]);
+  if (!rows.length) fail(404, 'Bloqueo no encontrado');
+  res.json({ ok: true });
+});
+
+// ---------- Avisos de nuevas reservas ----------
+
+const MAX_DEVICES = 10;
+
+app.post('/api/my/push', requireBusiness, async (req, res) => {
+  if (!pushEnabled) fail(503, 'Los avisos todavía no están activados en este sitio');
+  const sub = cleanSubscription(req.body.subscription) ?? fail(400, 'Este navegador no permite avisos');
+  await req.tx(async (q) => {
+    await q(
+      `INSERT INTO push_subs (user_id, endpoint, p256dh, auth, created_at) VALUES ($1, $2, $3, $4, $5)
+       ON CONFLICT (endpoint) DO UPDATE SET user_id = EXCLUDED.user_id, p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth, created_at = EXCLUDED.created_at`,
+      [req.user.id, sub.endpoint, sub.p256dh, sub.auth, Date.now()],
+    );
+    // Solo los últimos dispositivos (un celular cambiado o un navegador borrado dejan suscripciones viejas).
+    await q(
+      `DELETE FROM push_subs WHERE user_id = $1 AND id NOT IN (
+         SELECT id FROM push_subs WHERE user_id = $1 ORDER BY created_at DESC LIMIT ${MAX_DEVICES})`,
+      [req.user.id],
+    );
+  });
+  res.json({ ok: true });
+});
+
+app.delete('/api/my/push', requireBusiness, async (req, res) => {
+  await req.q('DELETE FROM push_subs WHERE user_id = $1 AND endpoint = $2', [req.user.id, String(req.body.endpoint ?? '')]);
+  res.json({ ok: true });
+});
+
+app.post('/api/my/push/test', requireBusiness, async (req, res) => {
+  await limit(req, 'push-test', String(req.user.id), 5, 10 * MIN, 'Ya enviamos varios avisos de prueba. Espera unos minutos.');
+  const sent = await notifyBusiness(req.q, req.biz.id, {
+    title: 'Avisos activados ✅',
+    body: 'Así te avisaremos cuando un cliente reserve una cita.',
+    url: '/panel?tab=agenda',
+    tag: 'prueba',
+  });
+  res.json({ sent });
+});
+
+// Para el panel abierto: citas nuevas desde la web después de cierto momento (se consulta cada minuto).
+app.get('/api/my/appointments/new', requireBusiness, async (req, res) => {
+  const since = Number(req.query.since);
+  const now = Date.now();
+  if (!Number.isFinite(since) || since <= 0) return res.json({ now, appointments: [] });
+  const rows = await req.q(
+    `SELECT id, date, start_min, client_name, service_name, staff_name FROM appointments
+     WHERE business_id = $1 AND source = 'web' AND created_at > $2 AND created_at <= $3 ORDER BY created_at LIMIT 10`,
+    [req.biz.id, Math.max(since, now - 24 * 3600 * 1000), now],
+  );
+  res.json({
+    now,
+    appointments: rows.map((a) => ({
+      id: a.id, date: a.date, start: fromMin(a.start_min), clientName: a.client_name, serviceName: a.service_name, staffName: a.staff_name,
+    })),
+  });
 });
 
 // ---------- Errores ----------

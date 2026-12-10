@@ -47,6 +47,7 @@ function render(a) {
       <dl>
         <dt>Negocio</dt><dd><a href="/negocio?s=${encodeURIComponent(b.slug)}">${esc(b.name)}</a></dd>
         <dt>Servicio</dt><dd>${esc(a.serviceName)}</dd>
+        ${a.staffName ? `<dt>Te atiende</dt><dd>${esc(a.staffName)}</dd>` : ''}
         <dt>Día</dt><dd>${esc(titleDate(a.date))}</dd>
         <dt>Hora</dt><dd>${esc(fmtTime(a.start, b))} – ${esc(fmtTime(a.end, b))}</dd>
         <dt>Precio</dt><dd>${priceHtml(a.price, b)} <span class="muted small">(pagas en el negocio)</span></dd>

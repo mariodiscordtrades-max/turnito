@@ -21,7 +21,7 @@ $('#page').innerHTML = `
 
 const page = $('#page');
 const slug = params.get('s');
-const state = { biz: null, services: [], gallery: [], service: null, date: null, time: null, req: 0 };
+const state = { biz: null, services: [], gallery: [], staff: [], service: null, staffId: null, date: null, time: null, req: 0 };
 const WORKS_SHOWN = 9; // fotos visibles en el mosaico; el resto se ve en el visor
 
 async function init() {
@@ -35,6 +35,7 @@ async function init() {
   state.biz = data.business;
   state.services = data.services;
   state.gallery = data.gallery ?? [];
+  state.staff = data.staff ?? [];
   document.title = `${state.biz.name} — Agenda tu cita en Turnito`;
   render(data.hours);
 
@@ -95,7 +96,11 @@ function render(hours) {
 
       <h2 class="load-in" style="margin-top:28px;--d:2">Servicios</h2>
       <p class="muted small load-in" style="--d:2">Elige un servicio para ver los horarios disponibles.${
-        b.usdRate ? ` Precios en dólares; el equivalente en bolívares usa la tasa del negocio (${esc(since(b.usdRateAt))}).` : ''
+        b.usdRate
+          ? b.rateMode !== 'manual' && b.rateSource !== 'tasa del negocio'
+            ? ` Precios en dólares; el equivalente en bolívares usa el ${esc(b.rateSource)} oficial de hoy.`
+            : ` Precios en dólares; el equivalente en bolívares usa la tasa del negocio (${esc(since(b.usdRateAt))}).`
+          : ''
       }</p>
       <div class="svc-list" id="svc-list">
         ${
@@ -159,25 +164,62 @@ function paymentBlock(b) {
     ${b.paymentNotes ? `<p class="pay-notes">${esc(b.paymentNotes)}</p>` : ''}`;
 }
 
+/** Profesionales que hacen el servicio elegido. */
+const staffFor = (svc) => state.staff.filter((p) => !p.serviceIds || p.serviceIds.includes(svc.id));
+/** Número de paso: con equipo hay un paso más ("¿Con quién?"). */
+const stepNo = (n) => (state.service && staffFor(state.service).length ? n + 1 : n);
+
 async function selectService(id, scroll) {
   state.service = state.services.find((s) => s.id === id);
+  state.staffId = null;
   state.date = null;
   state.time = null;
   for (const el of document.querySelectorAll('.svc')) el.classList.toggle('on', Number(el.dataset.id) === id);
   $('#booking-hint').innerHTML = `<b>${esc(state.service.name)}</b> · ${duration(state.service.duration)} · ${priceHtml(state.service.price, state.biz)}`;
 
+  const team = staffFor(state.service);
   const body = $('#booking-body');
   body.innerHTML = `
-    <div class="booking-step"><div class="step-label">1. Elige el día</div>
-    <div class="days" id="days">${'<div class="skel" style="flex:0 0 58px;height:58px;border-radius:12px"></div>'.repeat(5)}</div></div>
+    ${
+      team.length
+        ? `<div class="booking-step"><div class="step-label">1. ¿Con quién?</div>
+            <div class="staff-pick" id="staff-pick">
+              <button type="button" class="chip on" data-staff="">Cualquiera</button>
+              ${team.map((p) => `<button type="button" class="chip" data-staff="${p.id}">${esc(p.name)}</button>`).join('')}
+            </div></div>`
+        : ''
+    }
+    <div id="days-wrap"></div>
     <div id="slots-wrap"></div>
     <div id="form-wrap"></div>`;
   if (scroll && window.innerWidth < 860) $('#booking').scrollIntoView({ behavior: 'smooth' });
+  const pick = $('#staff-pick');
+  if (pick) {
+    pick.onclick = (e) => {
+      const btn = e.target.closest('[data-staff]');
+      if (!btn) return;
+      state.staffId = Number(btn.dataset.staff) || null;
+      for (const c of pick.querySelectorAll('.chip')) c.classList.toggle('on', c === btn);
+      loadDays();
+    };
+  }
+  loadDays();
+}
 
+async function loadDays() {
+  state.date = null;
+  state.time = null;
+  $('#slots-wrap').innerHTML = '';
+  $('#form-wrap').innerHTML = '';
+  $('#days-wrap').innerHTML = `
+    <div class="booking-step"><div class="step-label">${stepNo(1)}. Elige el día</div>
+    <div class="days" id="days">${'<div class="skel" style="flex:0 0 58px;height:58px;border-radius:12px"></div>'.repeat(5)}</div></div>`;
+  const id = state.service.id;
   const req = ++state.req;
   try {
-    const { days } = await api(`/api/businesses/${encodeURIComponent(slug)}/days?service=${id}`);
-    if (req !== state.req) return; // el usuario eligió otro servicio mientras cargaba
+    const staff = state.staffId ? `&staff=${state.staffId}` : '';
+    const { days } = await api(`/api/businesses/${encodeURIComponent(slug)}/days?service=${id}${staff}`);
+    if (req !== state.req) return; // el usuario eligió otro servicio o profesional mientras cargaba
     $('#days').innerHTML = days
       .map(
         (d) => `<button type="button" class="day" data-date="${d.date}" ${d.free ? '' : 'disabled'} title="${esc(longDate(d.date))}">
@@ -190,7 +232,7 @@ async function selectService(id, scroll) {
     };
     const first = days.find((d) => d.free);
     if (first) selectDate(first.date);
-    else $('#slots-wrap').innerHTML = '<p class="muted">No hay horarios libres en las próximas semanas. Escribe al negocio por WhatsApp.</p>';
+    else $('#slots-wrap').innerHTML = `<p class="muted">No hay horarios libres en las próximas semanas${state.staffId ? ' con esta persona. Prueba con «Cualquiera»' : '. Escribe al negocio por WhatsApp'}.</p>`;
   } catch (err) {
     if (req === state.req) $('#days').innerHTML = `<p class="muted">${esc(err.message)}</p>`;
   }
@@ -202,11 +244,12 @@ async function selectDate(date) {
   for (const el of document.querySelectorAll('.day')) el.classList.toggle('on', el.dataset.date === date);
   $('#form-wrap').innerHTML = '';
   const wrap = $('#slots-wrap');
-  wrap.innerHTML = `<div class="booking-step"><div class="step-label">2. Elige la hora · <span style="text-transform:none;letter-spacing:0">${esc(longDate(date))}</span></div><div class="slots">${'<div class="skel" style="height:40px"></div>'.repeat(8)}</div></div>`;
+  wrap.innerHTML = `<div class="booking-step"><div class="step-label">${stepNo(2)}. Elige la hora · <span style="text-transform:none;letter-spacing:0">${esc(longDate(date))}</span></div><div class="slots">${'<div class="skel" style="height:40px"></div>'.repeat(8)}</div></div>`;
   const slotsHolder = () => wrap.querySelector('.booking-step').lastElementChild;
   const req = ++state.req;
   try {
-    const { slots } = await api(`/api/businesses/${encodeURIComponent(slug)}/slots?service=${state.service.id}&date=${date}`);
+    const staff = state.staffId ? `&staff=${state.staffId}` : '';
+    const { slots } = await api(`/api/businesses/${encodeURIComponent(slug)}/slots?service=${state.service.id}&date=${date}${staff}`);
     if (req !== state.req) return; // el usuario cambió de día o de servicio mientras cargaba
     slotsHolder().outerHTML = slots.length
       ? `<div class="slots" id="slots">${slots
@@ -234,7 +277,7 @@ function selectTime(time) {
   } catch {}
   const wrap = $('#form-wrap');
   wrap.innerHTML = `
-    <div class="booking-step"><div class="step-label">3. Tus datos</div>
+    <div class="booking-step"><div class="step-label">${stepNo(3)}. Tus datos</div>
     <form id="book-form" novalidate>
       <div id="book-error"></div>
       <div class="field">
@@ -257,7 +300,9 @@ function selectTime(time) {
       <label class="small" style="display:flex;gap:8px;align-items:center;font-weight:500;margin:-4px 0 12px">
         <input type="checkbox" name="remember" style="width:auto" ${saved.name ? 'checked' : ''}> Recordar mi nombre y celular en este dispositivo
       </label>
-      <div class="summary"><b>${esc(state.service.name)}</b>${esc(longDate(state.date))} a las ${esc(fmtTime(time, state.biz))} · ${priceHtml(state.service.price, state.biz)}</div>
+      <div class="summary"><b>${esc(state.service.name)}</b>${esc(longDate(state.date))} a las ${esc(fmtTime(time, state.biz))} · ${priceHtml(state.service.price, state.biz)}${
+        state.staffId ? `<br>Con ${esc(state.staff.find((p) => p.id === state.staffId)?.name ?? '')}` : ''
+      }</div>
       ${
         state.biz.paymentMethods.length
           ? `<p class="hint" style="margin:-6px 0 14px">Pagas en el negocio con: ${state.biz.paymentMethods.map((p) => esc(p.label)).join(', ')}.</p>`
@@ -284,7 +329,7 @@ async function submit(e) {
   try {
     const { code } = await api(`/api/businesses/${encodeURIComponent(slug)}/appointments`, {
       method: 'POST',
-      body: { serviceId: state.service.id, date: state.date, time: state.time, name, phone, note: form.note.value },
+      body: { serviceId: state.service.id, date: state.date, time: state.time, name, phone, note: form.note.value, staffId: state.staffId },
     });
     // Solo si la persona lo pidió (en un equipo compartido no queremos dejar sus datos a la vista).
     try {
