@@ -67,3 +67,56 @@ function card(b, i) {
 
 loadCategories().catch(() => {});
 search();
+
+/**
+ * Teléfono de la portada: al bajar se endereza (--p de 0 a 1), elige la hora y confirma la cita.
+ */
+function phoneOnScroll() {
+  const art = $('#hero-art');
+  if (!art) return;
+  const phone = art.querySelector('.phone');
+  const pick = art.querySelector('[data-pick]');
+  const cta = art.querySelector('[data-cta]');
+  let shown = 0;
+  let target = 0;
+  let frame = 0;
+  // Con "reducir movimiento" el teléfono no gira ni se desplaza; solo cambia la pantalla al bajar.
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const paint = (p) => {
+    const move = still ? 1 : p;
+    art.style.setProperty('--p', move.toFixed(3));
+    phone.style.setProperty('--p', move.toFixed(3));
+    const chosen = p > 0.28;
+    const booked = p > 0.62;
+    pick.classList.toggle('on', chosen);
+    cta.classList.toggle('idle', !chosen);
+    cta.classList.toggle('done', booked);
+    cta.textContent = booked ? '¡Reservada! ✓' : chosen ? 'Reservar a las 4:30 pm' : 'Elige una hora';
+    art.classList.toggle('booked', booked);
+  };
+  const measure = () => {
+    const vh = innerHeight;
+    const rect = art.getBoundingClientRect();
+    const top = rect.top + scrollY;
+    // Empieza cuando el teléfono está a la vista (en computadora, desde arriba del todo).
+    const start = Math.max(0, top + rect.height * 0.35 - vh);
+    target = Math.min(1, Math.max(0, (scrollY - start) / (vh * 0.55)));
+  };
+  const tick = () => {
+    shown = still ? target : shown + (target - shown) * 0.14;
+    if (Math.abs(target - shown) < 0.002) shown = target;
+    paint(shown);
+    frame = shown === target ? 0 : requestAnimationFrame(tick);
+  };
+  const onScroll = () => {
+    measure();
+    if (!frame) frame = requestAnimationFrame(tick);
+  };
+  addEventListener('scroll', onScroll, { passive: true });
+  addEventListener('resize', onScroll);
+  measure();
+  shown = target;
+  paint(shown);
+}
+
+phoneOnScroll();
