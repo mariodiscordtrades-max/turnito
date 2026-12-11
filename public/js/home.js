@@ -37,7 +37,7 @@ async function search() {
   if (q) url.set('q', q);
   if (city) url.set('ciudad', city);
   if (category) url.set('categoria', category);
-  history.replaceState(null, '', url.size ? `?${url}` : '/');
+  history.replaceState(null, '', (url.size ? `?${url}` : '/') + location.hash);
 
   results.innerHTML = skeletonCards(3);
   try {
@@ -67,7 +67,12 @@ function card(b, i) {
 }
 
 loadCategories().catch(() => {});
-search();
+// Si llegaron desde la pestaña «Negocios» (/#resultados), bajamos a la lista cuando ya está cargada.
+const goToList = location.hash === '#resultados';
+if (goToList) history.scrollRestoration = 'manual';
+search().then(() => {
+  if (goToList) $('#resultados').scrollIntoView({ block: 'start' });
+});
 
 /**
  * Teléfono de la portada: al bajar se endereza (--p de 0 a 1), elige la hora y confirma la cita.
