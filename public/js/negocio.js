@@ -315,6 +315,7 @@ function selectTime(time) {
           : ''
       }
       <button class="btn btn-block btn-lg" type="submit">Confirmar cita ${ARROW}</button>
+      <p class="legal-note">Al confirmar aceptas los <a href="/terminos" target="_blank">términos</a> y la <a href="/privacidad" target="_blank">política de privacidad</a>. El negocio recibirá tu nombre y tu número.</p>
       ${state.biz.paymentMethods.length ? '' : '<p class="hint" style="text-align:center;margin-top:10px">Pagas directamente en el negocio.</p>'}
     </form></div>`;
   $('#book-form').addEventListener('submit', submit);

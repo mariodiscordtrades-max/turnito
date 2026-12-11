@@ -38,6 +38,10 @@
           <input id="a-pass" name="password" type="password" autocomplete="current-password" required minlength="8">
           <div class="hint register-only hidden">Mínimo 8 caracteres y nada obvio como 12345678. Una frase corta funciona muy bien.</div>
         </div>
+        <label class="terms register-only hidden">
+          <input type="checkbox" name="terms">
+          <span>Acepto los <a href="/terminos" target="_blank">términos de uso</a> y la <a href="/privacidad" target="_blank">política de privacidad</a>.</span>
+        </label>
         <p class="hint forgot-only hidden" style="margin:-4px 0 16px">Te enviaremos un enlace para elegir una contraseña nueva. Caduca en 30 minutos.</p>
         <button class="btn btn-block" type="submit" id="auth-submit">Entrar</button>
         <p style="text-align:center;margin:14px 0 0" class="small">

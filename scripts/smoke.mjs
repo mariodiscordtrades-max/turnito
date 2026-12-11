@@ -88,7 +88,7 @@ check('sin JSON (CSRF)', (await fetch(`${BASE}/api/auth/logout`, { method: 'POST
 
 // Cuenta y panel
 const email = `prueba-${run}@example.test`;
-check('registro', (await call('POST', '/api/auth/register', { name: 'Ana Prueba', email, password: 'prueba-1234' }))[0], 201);
+check('registro', (await call('POST', '/api/auth/register', { name: 'Ana Prueba', email, password: 'prueba-1234', terms: true }))[0], 201);
 check('panel sin negocio', (await call('GET', '/api/my/services'))[0], 404);
 const created = await call('POST', '/api/my/business', { name: `Uñas Ana ${run}`, category: 'unas', country: 'MX', city: 'Puebla', address: '', whatsapp: '2221234567', description: '', capacity: 1 });
 check('crear negocio', created[0], 201);
@@ -189,7 +189,8 @@ check('cerrar sesión', (await call('POST', '/api/auth/logout'))[0], 200);
 check('sesión cerrada', (await call('GET', '/api/me'))[1].user, null);
 check('entrar con la contraseña nueva', (await call('POST', '/api/auth/login', { email, password: 'otra-frase-segura' }))[0], 200);
 await call('POST', '/api/auth/logout');
-check('registro con contraseña obvia rechazado', (await call('POST', '/api/auth/register', { name: 'Ana Prueba', email: `prueba-${run}-b@example.test`, password: 'password1' }))[0], 400);
+check('registro sin aceptar los términos rechazado', (await call('POST', '/api/auth/register', { name: 'Ana Prueba', email: `prueba-${run}-c@example.test`, password: 'prueba-1234' }))[0], 400);
+check('registro con contraseña obvia rechazado', (await call('POST', '/api/auth/register', { name: 'Ana Prueba', email: `prueba-${run}-b@example.test`, password: 'password1', terms: true }))[0], 400);
 
 // Recuperar la contraseña
 check('pedir enlace con correo inválido', (await call('POST', '/api/auth/forgot', { email: 'no-es-correo' }))[0], 400);

@@ -47,7 +47,11 @@ form.addEventListener('submit', async (e) => {
       return;
     }
     const body = { email: form.email.value, password: form.password.value };
-    if (mode === 'register') body.name = form.name.value;
+    if (mode === 'register') {
+      if (!form.terms.checked) throw new Error('Para crear tu cuenta, acepta los términos y la política de privacidad.');
+      body.name = form.name.value;
+      body.terms = true;
+    }
     await api(mode === 'login' ? '/api/auth/login' : '/api/auth/register', { method: 'POST', body });
     location.href = '/panel';
   } catch (err) {

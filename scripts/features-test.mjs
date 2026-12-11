@@ -32,7 +32,7 @@ const thu = nextWeekday(4);
 const run = Date.now().toString(36);
 const phone = (n) => `0414${String(Date.now()).slice(-5)}${String(n).padStart(2, '0')}`;
 
-check('registro', (await call('POST', '/api/auth/register', { name: 'Pedro Prueba', email: `equipo-${run}@example.test`, password: 'prueba-1234' }))[0], 201);
+check('registro', (await call('POST', '/api/auth/register', { name: 'Pedro Prueba', email: `equipo-${run}@example.test`, password: 'prueba-1234', terms: true }))[0], 201);
 const created = await call('POST', '/api/my/business', {
   name: `Barbería Equipo ${run}`, category: 'barberia', country: 'VE', city: 'Maracaibo', address: '', whatsapp: '0414-1234567', description: 'Cortes clásicos', capacity: 1,
 });

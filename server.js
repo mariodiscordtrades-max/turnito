@@ -13,6 +13,7 @@ import { getRates, RATE_MODES } from './lib/rates.js';
 import { freeTimes, whoCanTake, pickStaff, dayClosed, blocksOn, parseServiceIds } from './lib/avail.js';
 import { pushEnabled, pushPublicKey, cleanSubscription, notifyBusiness, nativePushEnabled, cleanFcmToken, FCM_PREFIX } from './lib/push.js';
 import { negocioPage, COLORES, styleOf, isStyle } from './lib/pages.js';
+import { legalPage, LEGAL_PAGES } from './lib/legal.js';
 import { waitUntil, dangerouslyDeleteByTag } from '@vercel/functions';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -54,6 +55,12 @@ app.use((req, res, next) => {
 });
 
 app.use(express.json({ limit: '50kb' }));
+
+// Privacidad, términos y cookies (textos en lib/legal.js). Iguales para todos: el CDN las guarda un día.
+app.get(LEGAL_PAGES.map((k) => `/${k}`), (req, res) => {
+  res.set('Cache-Control', 'public, max-age=0, s-maxage=86400, stale-while-revalidate=604800');
+  res.type('html').send(legalPage(req.path.slice(1)));
+});
 
 // Página de un negocio con la vista previa para WhatsApp/Instagram (va antes de los archivos estáticos).
 app.get('/negocio', async (req, res) => {
@@ -750,6 +757,7 @@ app.post('/api/auth/register', async (req, res) => {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'El correo no es válido');
   const password = typeof req.body.password === 'string' ? req.body.password : '';
   checkPasswordStrength(password, email);
+  if (req.body.terms !== true) fail(400, 'Para crear tu cuenta, acepta los términos y la política de privacidad');
   await limit(req, 'register', clientIp(req), ...LIMITS.register);
 
   const rows = await req.q(
