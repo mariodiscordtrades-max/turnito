@@ -3,8 +3,8 @@
   "appName": "Vení",
   "webDir": "www",
   "server": {
-    "url": "https://turnito-eta.vercel.app/panel",
-    "allowNavigation": ["turnito-eta.vercel.app"],
+    "url": "https://veniapp.vercel.app/panel",
+    "allowNavigation": ["veniapp.vercel.app", "turnito-eta.vercel.app"],
     "errorPath": "offline.html"
   },
   "android": {

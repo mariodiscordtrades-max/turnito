@@ -4,6 +4,30 @@
   "regions": [
     "gru1"
   ],
+  "redirects": [
+    {
+      "source": "/",
+      "has": [
+        {
+          "type": "host",
+          "value": "turnito-eta.vercel.app"
+        }
+      ],
+      "destination": "/mudanza?a=/",
+      "permanent": false
+    },
+    {
+      "source": "/:page(panel|entrar|negocio|reserva|mis-citas|privacidad|terminos|cookies|restablecer)",
+      "has": [
+        {
+          "type": "host",
+          "value": "turnito-eta.vercel.app"
+        }
+      ],
+      "destination": "/mudanza?a=/:page",
+      "permanent": false
+    }
+  ],
   "headers": [
     {
       "source": "/(.*)",

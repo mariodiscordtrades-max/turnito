@@ -1,5 +1,27 @@
 export const $ = (sel, el = document) => el.querySelector(sel);
 export const $$ = (sel, el = document) => [...el.querySelectorAll(sel)];
+// Mudanza desde turnito-eta.vercel.app (ver mudanza.js): guarda lo que trajo el enlace y limpia el «#».
+(() => {
+  const m = location.hash.match(/^#mudanza=(.+)$/);
+  if (!m) return;
+  let h = '';
+  try {
+    const { d = {}, h: hash = '' } = JSON.parse(decodeURIComponent(m[1]));
+    h = typeof hash === 'string' && hash.startsWith('#') && !hash.startsWith('#mudanza') ? hash : '';
+    const str = (v) => typeof v === 'string' && v.length < 4000;
+    if (str(d['turnito:citas'])) {
+      const came = JSON.parse(d['turnito:citas']);
+      const mine = JSON.parse(localStorage.getItem('turnito:citas') || '[]');
+      const all = [...mine, ...(Array.isArray(came) ? came : [])].filter((c) => typeof c === 'string' && c.length <= 40);
+      localStorage.setItem('turnito:citas', JSON.stringify([...new Set(all)].slice(0, 50)));
+    }
+    for (const k of ['turnito:cliente', 'turnito:tema', 'turnito:voz-habla']) {
+      if (str(d[k]) && localStorage.getItem(k) == null) localStorage.setItem(k, d[k]);
+    }
+  } catch {}
+  history.replaceState(null, '', location.pathname + location.search + h);
+})();
+
 export const params = new URLSearchParams(location.search);
 
 const ESC = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };

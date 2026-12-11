@@ -8,7 +8,8 @@ import com.getcapacitor.BridgeActivity;
 
 public class MainActivity extends BridgeActivity {
 
-    private static final String HOST = "turnito-eta.vercel.app";
+    private static final String HOST = "veniapp.vercel.app";
+    private static final String OLD_HOST = "turnito-eta.vercel.app"; // enlaces viejos: se abren en la dirección nueva
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -27,9 +28,10 @@ public class MainActivity extends BridgeActivity {
     private void openLink(Intent intent) {
         if (intent == null || !Intent.ACTION_VIEW.equals(intent.getAction())) return;
         Uri uri = intent.getData();
-        if (uri == null || !"https".equals(uri.getScheme()) || !HOST.equals(uri.getHost())) return;
+        if (uri == null || !"https".equals(uri.getScheme())) return;
+        if (!HOST.equals(uri.getHost()) && !OLD_HOST.equals(uri.getHost())) return;
         if (getBridge() == null || getBridge().getWebView() == null) return;
-        final String url = uri.toString();
+        final String url = uri.buildUpon().authority(HOST).build().toString();
         getBridge().getWebView().post(() -> getBridge().getWebView().loadUrl(url));
     }
 }

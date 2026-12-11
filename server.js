@@ -28,9 +28,14 @@ const RESET_MINUTES = 30; // validez del enlace para restablecer la contraseña
 
 // Dirección pública con la que se arman los enlaces de los correos. Nunca se toma de la cabecera Host
 // de la petición: un atacante podría hacer que el enlace apuntara a su web y robar el token.
+// En producción: veniapp.vercel.app (antes turnito-eta.vercel.app, que ahora reenvía aquí; ver vercel.json).
 const APP_URL = (
   process.env.APP_URL ||
-  (process.env.VERCEL_PROJECT_PRODUCTION_URL ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}` : `http://localhost:${PORT}`)
+  (process.env.VERCEL_ENV === 'production'
+    ? 'https://veniapp.vercel.app'
+    : process.env.VERCEL_PROJECT_PRODUCTION_URL
+      ? `https://${process.env.VERCEL_PROJECT_PRODUCTION_URL}`
+      : `http://localhost:${PORT}`)
 ).replace(/\/$/, '');
 
 const app = express();
@@ -1278,6 +1283,153 @@ app.put('/api/my/hours', requireBusiness, async (req, res) => {
 });
 
 // Resumen de varios días para la tira semanal de la agenda: citas, ingreso y si el negocio abre.
+// ---------- Clientes y resumen del mes ----------
+
+// Una cita «cuenta como visita» si se atendió, o si sigue confirmada pero ya pasó (el dueño no la marcó).
+const VISIT_SQL = `(status = 'completada' OR (status = 'confirmada' AND (date < $2 OR (date = $2 AND end_min <= $3))))`;
+
+// Clientes del negocio, agrupados por celular (o por nombre si la cita no tiene celular).
+app.get('/api/my/clients', requireBusiness, async (req, res) => {
+  const now = nowParts(COUNTRIES[req.biz.country].tz);
+  const rows = await req.q(
+    `SELECT
+       CASE WHEN client_phone <> '' THEN client_phone ELSE 'n:' || LOWER(TRIM(client_name)) END AS k,
+       (ARRAY_AGG(client_name ORDER BY date DESC, start_min DESC))[1] AS name,
+       MAX(client_phone) AS phone,
+       COUNT(*)::int AS total,
+       COUNT(*) FILTER (WHERE ${VISIT_SQL})::int AS visits,
+       COALESCE(SUM(price) FILTER (WHERE ${VISIT_SQL}), 0) AS spent,
+       COUNT(*) FILTER (WHERE status = 'no_asistio')::int AS no_shows,
+       COUNT(*) FILTER (WHERE status = 'cancelada')::int AS cancels,
+       MAX(date) FILTER (WHERE ${VISIT_SQL}) AS last_visit,
+       MIN(date) FILTER (WHERE status = 'confirmada' AND NOT ${VISIT_SQL}) AS next_date,
+       MIN(date) AS first_date,
+       (ARRAY_AGG(service_name ORDER BY date DESC, start_min DESC) FILTER (WHERE ${VISIT_SQL}))[1] AS last_service
+     FROM appointments WHERE business_id = $1
+     GROUP BY 1
+     ORDER BY MAX(date) DESC
+     LIMIT 2000`,
+    [req.biz.id, now.date, now.minutes],
+  );
+  res.json({
+    today: now.date,
+    clients: rows.map((r) => ({
+      key: r.k,
+      name: r.name,
+      phone: r.phone || '',
+      total: r.total,
+      visits: r.visits,
+      spent: Number(r.spent),
+      noShows: r.no_shows,
+      cancels: r.cancels,
+      lastVisit: r.last_visit,
+      nextDate: r.next_date,
+      firstDate: r.first_date,
+      lastService: r.last_service || '',
+    })),
+  });
+});
+
+// Resumen de un mes (YYYY-MM): ingresos, citas, servicios, días, equipo y clientes; con el mes anterior para comparar.
+app.get('/api/my/stats', requireBusiness, async (req, res) => {
+  const now = nowParts(COUNTRIES[req.biz.country].tz);
+  const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(String(req.query.month)) ? String(req.query.month) : now.date.slice(0, 7);
+  const [y, m] = month.split('-').map(Number);
+  const prev = m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;
+  const range = (mm) => {
+    const [yy, mo] = mm.split('-').map(Number);
+    const last = new Date(Date.UTC(yy, mo, 0)).getUTCDate();
+    return [`${mm}-01`, `${mm}-${String(last).padStart(2, '0')}`];
+  };
+  const [from, to] = range(month);
+  const [pFrom, pTo] = range(prev);
+  const base = [req.biz.id, now.date, now.minutes];
+
+  const totals = (f, t) =>
+    one(
+      req.q,
+      `SELECT
+         COUNT(*) FILTER (WHERE ${VISIT_SQL})::int AS visits,
+         COALESCE(SUM(price) FILTER (WHERE ${VISIT_SQL}), 0) AS revenue,
+         COUNT(*) FILTER (WHERE status = 'cancelada')::int AS cancels,
+         COUNT(*) FILTER (WHERE status = 'no_asistio')::int AS no_shows,
+         COUNT(*) FILTER (WHERE status = 'confirmada' AND NOT ${VISIT_SQL})::int AS upcoming,
+         COALESCE(SUM(price) FILTER (WHERE status = 'confirmada' AND NOT ${VISIT_SQL}), 0) AS upcoming_revenue,
+         COUNT(*) FILTER (WHERE source = 'web' AND status <> 'cancelada')::int AS online,
+         COUNT(*) FILTER (WHERE status <> 'cancelada')::int AS booked,
+         COUNT(DISTINCT CASE WHEN client_phone <> '' THEN client_phone ELSE 'n:' || LOWER(TRIM(client_name)) END)
+           FILTER (WHERE ${VISIT_SQL})::int AS clients
+       FROM appointments WHERE business_id = $1 AND date BETWEEN $4 AND $5`,
+      [...base, f, t],
+    );
+  const group = (col) =>
+    req.q(
+      `SELECT ${col} AS k, COUNT(*)::int AS n, COALESCE(SUM(price), 0) AS revenue
+       FROM appointments WHERE business_id = $1 AND date BETWEEN $4 AND $5 AND ${VISIT_SQL}
+       GROUP BY 1 ORDER BY 2 DESC, 3 DESC LIMIT 8`,
+      [...base, from, to],
+    );
+
+  const [cur, before, services, staff, days, newClients, reviews] = await Promise.all([
+    totals(from, to),
+    totals(pFrom, pTo),
+    group('service_name'),
+    group("NULLIF(staff_name, '')"),
+    req.q(
+      `SELECT date, COUNT(*)::int AS n FROM appointments
+       WHERE business_id = $1 AND date BETWEEN $4 AND $5 AND ${VISIT_SQL} GROUP BY date`,
+      [...base, from, to],
+    ),
+    // Clientes cuya primera visita fue en este mes.
+    one(
+      req.q,
+      `SELECT COUNT(*)::int AS n FROM (
+         SELECT MIN(date) AS first FROM appointments
+         WHERE business_id = $1 AND ${VISIT_SQL}
+         GROUP BY CASE WHEN client_phone <> '' THEN client_phone ELSE 'n:' || LOWER(TRIM(client_name)) END
+       ) t WHERE first BETWEEN $4 AND $5`,
+      [...base, from, to],
+    ),
+    one(
+      req.q,
+      `SELECT COUNT(*)::int AS n, AVG(r.stars)::float AS avg FROM reviews r JOIN appointments a ON a.id = r.appointment_id
+       WHERE r.business_id = $1 AND a.date BETWEEN $2 AND $3`,
+      [req.biz.id, from, to],
+    ),
+  ]);
+
+  // Citas atendidas por día de la semana (0 = domingo).
+  const byWeekday = Array(7).fill(0);
+  for (const d of days) byWeekday[weekday(d.date)] += d.n;
+  const num = (t) => ({ ...t, revenue: Number(t.revenue), upcoming_revenue: Number(t.upcoming_revenue) });
+  const c = num(cur);
+  const b = num(before);
+  res.json({
+    month,
+    prevMonth: prev,
+    isCurrent: month === now.date.slice(0, 7),
+    totals: {
+      visits: c.visits,
+      revenue: c.revenue,
+      avgTicket: c.visits ? Math.round((c.revenue / c.visits) * 100) / 100 : 0,
+      cancels: c.cancels,
+      noShows: c.no_shows,
+      upcoming: c.upcoming,
+      upcomingRevenue: c.upcoming_revenue,
+      online: c.online,
+      booked: c.booked,
+      clients: c.clients,
+      newClients: newClients.n,
+      reviews: reviews.n,
+      rating: reviews.avg ? Math.round(reviews.avg * 10) / 10 : null,
+    },
+    previous: { visits: b.visits, revenue: b.revenue },
+    services: services.map((r) => ({ name: r.k, count: r.n, revenue: Number(r.revenue) })),
+    staff: staff.filter((r) => r.k).map((r) => ({ name: r.k, count: r.n, revenue: Number(r.revenue) })),
+    byWeekday,
+  });
+});
+
 app.get('/api/my/appointments/summary', requireBusiness, async (req, res) => {
   const from = isDate(req.query.from) ? req.query.from : nowParts(COUNTRIES[req.biz.country].tz).date;
   const days = int(req.query.days ?? 7, { field: 'Los días', min: 1, max: 42 });

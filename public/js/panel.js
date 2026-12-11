@@ -233,7 +233,7 @@ function bindBusinessForm(isNew) {
 
 // ---------- Estructura del panel ----------
 
-const TABS = [['agenda', 'Agenda'], ['servicios', 'Servicios'], ['horario', 'Horario'], ['equipo', 'Equipo'], ['fotos', 'Fotos'], ['perfil', 'Perfil']];
+const TABS = [['agenda', 'Agenda'], ['clientes', 'Clientes'], ['resumen', 'Resumen'], ['servicios', 'Servicios'], ['horario', 'Horario'], ['equipo', 'Equipo'], ['fotos', 'Fotos'], ['perfil', 'Perfil']];
 
 // Iconos de trazo (heredan el color del texto).
 const svg = (paths) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${paths}</svg>`;
@@ -243,6 +243,8 @@ const ICON = {
   horario: svg('<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>'),
   fotos: svg('<rect x="3" y="4" width="18" height="16" rx="3"/><circle cx="9" cy="10" r="2"/><path d="m21 16-5-5-9 9"/>'),
   perfil: svg('<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/>'),
+  clientes: svg('<path d="M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z"/><circle cx="9" cy="11" r="2.5"/><path d="M5.5 17c.6-1.9 1.9-3 3.5-3s2.9 1.1 3.5 3M15 10h3M15 14h3"/>'),
+  resumen: svg('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'),
   equipo: svg('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c1-3.5 3.5-5.5 6.5-5.5s5.5 2 6.5 5.5"/><circle cx="17" cy="9" r="2.8"/><path d="M16.5 14.6c2.5.2 4.2 2 5 4.9"/>'),
   bell: svg('<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>'),
   lock: svg('<rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'),
@@ -446,7 +448,7 @@ function renderTab() {
   const ticket = ++renderTicket;
   el.onsubmit = el.onclick = el.onchange = null; // cada pestaña pone sus propios manejadores
   el.innerHTML = '<div class="spinner"></div>';
-  ({ agenda: renderAgenda, servicios: renderServices, horario: renderHours, equipo: renderTeam, fotos: renderPhotos, perfil: renderProfile })[state.tab]?.(el, ticket)
+  ({ agenda: renderAgenda, clientes: renderClients, resumen: renderStats, servicios: renderServices, horario: renderHours, equipo: renderTeam, fotos: renderPhotos, perfil: renderProfile })[state.tab]?.(el, ticket)
     ?.catch((err) => {
       if (!stale(ticket)) el.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
     });
@@ -2174,3 +2176,214 @@ async function copyApptLink(btn) {
     prompt('Copia este enlace:', link);
   }
 }
+
+// ---------- Clientes ----------
+
+const daysBetweenISO = (a, b) => Math.round((Date.parse(`${b}T12:00:00Z`) - Date.parse(`${a}T12:00:00Z`)) / 86400000);
+const agoText = (n) => (n <= 0 ? 'hoy' : n === 1 ? 'ayer' : n < 30 ? `hace ${n} días` : n < 60 ? 'hace 1 mes' : n < 365 ? `hace ${Math.floor(n / 30)} meses` : 'hace más de un año');
+const AWAY_DAYS = 30; // «hace tiempo que no viene»
+const CLIENT_SORTS = [
+  ['recientes', 'Recientes'],
+  ['frecuentes', 'Más visitas'],
+  ['gastan', 'Más gastan'],
+  ['ausentes', `No vienen hace +${AWAY_DAYS} días`],
+  ['faltan', 'Faltan a citas'],
+];
+
+async function renderClients(el, ticket) {
+  const b = state.biz;
+  const { clients, today } = await api('/api/my/clients');
+  if (stale(ticket)) return;
+  const sort = state.clientSort ?? 'recientes';
+  const query = state.clientQuery ?? '';
+  const away = (c) => c.lastVisit && !c.nextDate && daysBetweenISO(c.lastVisit, today) > AWAY_DAYS;
+
+  const draw = () => {
+    const q = norm(state.clientQuery ?? '');
+    const digits = (state.clientQuery ?? '').replace(/\D/g, '');
+    let list = clients.filter((c) => !q || norm(c.name).includes(q) || (digits.length >= 3 && c.phone.includes(digits)));
+    const s = state.clientSort ?? 'recientes';
+    if (s === 'frecuentes') list = list.filter((c) => c.visits).sort((x, y) => y.visits - x.visits || y.spent - x.spent);
+    else if (s === 'gastan') list = list.filter((c) => c.spent).sort((x, y) => y.spent - x.spent);
+    else if (s === 'ausentes') list = list.filter(away).sort((x, y) => x.lastVisit.localeCompare(y.lastVisit));
+    else if (s === 'faltan') list = list.filter((c) => c.noShows).sort((x, y) => y.noShows - x.noShows);
+    $('#client-list').innerHTML = list.length
+      ? list.slice(0, 300).map((c, i) => clientRow(c, i, today, away(c))).join('')
+      : `<div class="empty">${clients.length ? 'Nadie coincide con esta búsqueda.' : 'Aún no tienes clientes. Cuando alguien agende, aparecerá aquí.'}</div>`;
+    $('#client-count').textContent = `${list.length} ${list.length === 1 ? 'cliente' : 'clientes'}`;
+  };
+
+  const awayCount = clients.filter(away).length;
+  el.innerHTML = `
+    <div class="panel-head load-in">
+      <div><h2 style="margin:0">Clientes</h2><p class="muted small" style="margin:4px 0 0">Todos los que agendaron contigo, con sus visitas y lo que han gastado.</p></div>
+    </div>
+    <div class="stats stats4 load-in" style="--d:1">
+      <div class="stat"><b>${clients.length}</b><span>clientes</span></div>
+      <div class="stat"><b>${clients.filter((c) => c.visits > 1).length}</b><span>volvieron más de una vez</span></div>
+      <div class="stat"><b>${awayCount}</b><span>no vienen hace +${AWAY_DAYS} días</span></div>
+      <div class="stat"><b>${clients.filter((c) => c.noShows).length}</b><span>faltaron alguna vez</span></div>
+    </div>
+    <div class="client-tools load-in" style="--d:2">
+      <input type="search" id="client-q" placeholder="Buscar por nombre o celular" value="${esc(query)}" autocomplete="off">
+      <div class="chips" role="tablist">${CLIENT_SORTS.map(([k, l]) => `<button type="button" class="chip ${k === sort ? 'on' : ''}" data-client-sort="${k}">${esc(l)}</button>`).join('')}</div>
+      <div class="muted small" id="client-count"></div>
+    </div>
+    ${awayCount ? `<p class="small client-tip load-in" style="--d:2">💡 Tienes ${awayCount} ${awayCount === 1 ? 'cliente que no viene' : 'clientes que no vienen'} hace más de un mes. Toca <b>Invitar</b> para escribirles por WhatsApp con el enlace para agendar.</p>` : ''}
+    <div id="client-list" class="client-list"></div>`;
+  draw();
+
+  $('#client-q').addEventListener('input', (e) => {
+    state.clientQuery = e.target.value;
+    draw();
+  });
+  el.onclick = (e) => {
+    const chip = e.target.closest('[data-client-sort]');
+    if (!chip) return;
+    state.clientSort = chip.dataset.clientSort;
+    for (const c of el.querySelectorAll('[data-client-sort]')) c.classList.toggle('on', c === chip);
+    draw();
+  };
+
+  function clientRow(c, i, todayISO, isAway) {
+    const first = c.name.split(' ')[0];
+    const page = `${location.origin}/negocio?s=${encodeURIComponent(b.slug)}`;
+    const invite = `¡Hola, ${first}! 👋 Hace tiempo que no te vemos por ${b.name}. ¿Te agendamos? Elige tu hora aquí: ${page}`;
+    const hello = `¡Hola, ${first}! Te escribimos de ${b.name}.`;
+    const facts = [
+      c.visits ? `${c.visits} ${c.visits === 1 ? 'visita' : 'visitas'}` : 'Aún no ha venido',
+      c.spent ? money(c.spent, b) : '',
+      c.lastVisit ? `última ${agoText(daysBetweenISO(c.lastVisit, todayISO))}` : '',
+    ].filter(Boolean);
+    const badges = [
+      c.nextDate ? `<span class="badge badge-confirmada">Próxima: ${esc(shortDay(c.nextDate))}</span>` : '',
+      isAway ? '<span class="badge badge-away">No viene hace tiempo</span>' : '',
+      c.noShows ? `<span class="badge badge-no_asistio">Faltó ${c.noShows} ${c.noShows === 1 ? 'vez' : 'veces'}</span>` : '',
+      c.visits >= 5 ? '<span class="badge badge-vip">⭐ Frecuente</span>' : '',
+    ].join('');
+    return `
+      <div class="client">
+        <div class="client-main">
+          <div class="client-name">${esc(c.name)}</div>
+          <div class="muted small">${facts.map(esc).join(' · ')}${c.lastService ? ` · ${esc(c.lastService)}` : ''}</div>
+          ${badges ? `<div class="client-badges">${badges}</div>` : ''}
+        </div>
+        <div class="client-actions">
+          ${c.phone ? `<span class="muted small client-phone">${esc(prettyPhone(c.phone, b))}</span>
+          <a class="btn btn-wa btn-sm" target="_blank" rel="noopener" href="${esc(waLink(c.phone, isAway ? invite : hello))}">${isAway ? 'Invitar' : 'WhatsApp'}</a>` : '<span class="muted small">sin celular</span>'}
+        </div>
+      </div>`;
+  }
+}
+
+const norm = (t) => String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+const shortDay = (d) => new Intl.DateTimeFormat('es', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }).format(new Date(`${d}T12:00:00Z`));
+
+// ---------- Resumen del mes ----------
+
+const MONTHS = ['enero', 'febrero', 'marzo', 'abril', 'mayo', 'junio', 'julio', 'agosto', 'septiembre', 'octubre', 'noviembre', 'diciembre'];
+const monthLabel = (m) => {
+  const [y, mo] = m.split('-').map(Number);
+  return `${MONTHS[mo - 1][0].toUpperCase()}${MONTHS[mo - 1].slice(1)} ${y}`;
+};
+const shiftMonth = (m, n) => {
+  const [y, mo] = m.split('-').map(Number);
+  const d = new Date(Date.UTC(y, mo - 1 + n, 1));
+  return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
+};
+
+async function renderStats(el, ticket) {
+  const b = state.biz;
+  const s = await api(`/api/my/stats${state.statsMonth ? `?month=${state.statsMonth}` : ''}`);
+  if (stale(ticket)) return;
+  state.statsMonth = s.month;
+  const t = s.totals;
+  const thisMonth = todayIn(b.tz).slice(0, 7);
+
+  const change = (now, before) => {
+    if (!before) return now ? '<span class="delta up">nuevo</span>' : '';
+    const pct = Math.round(((now - before) / before) * 100);
+    if (!pct) return '<span class="delta">igual que el mes anterior</span>';
+    return `<span class="delta ${pct > 0 ? 'up' : 'down'}">${pct > 0 ? '▲' : '▼'} ${Math.abs(pct)}% vs. ${esc(MONTHS[Number(s.prevMonth.slice(5)) - 1])}</span>`;
+  };
+  const bars = (rows, { value, label, sub }) => {
+    const max = Math.max(...rows.map(value), 1);
+    return rows
+      .map(
+        (r) => `
+      <div class="bar-row">
+        <div class="bar-label"><span>${label(r)}</span><b>${sub(r)}</b></div>
+        <div class="bar"><span style="width:${Math.max(4, (value(r) / max) * 100)}%"></span></div>
+      </div>`,
+      )
+      .join('');
+  };
+  const WD = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
+  const order = [1, 2, 3, 4, 5, 6, 0].map((i) => ({ i, n: s.byWeekday[i] }));
+  const best = order.reduce((x, y) => (y.n > x.n ? y : x), order[0]);
+  const showRate = t.visits + t.noShows ? Math.round((t.noShows / (t.visits + t.noShows)) * 100) : 0;
+
+  el.innerHTML = `
+    <div class="panel-head load-in">
+      <div><h2 style="margin:0">Resumen del mes</h2><p class="muted small" style="margin:4px 0 0">Cuenta las citas atendidas (y las confirmadas que ya pasaron).</p></div>
+      <div class="month-nav">
+        <button type="button" class="btn btn-ghost btn-sm" data-month="${shiftMonth(s.month, -1)}" aria-label="Mes anterior">‹</button>
+        <b>${esc(monthLabel(s.month))}</b>
+        <button type="button" class="btn btn-ghost btn-sm" data-month="${shiftMonth(s.month, 1)}" aria-label="Mes siguiente" ${s.month >= thisMonth ? 'disabled' : ''}>›</button>
+      </div>
+    </div>
+
+    <div class="stats stats4 load-in" style="--d:1">
+      <div class="stat"><span>Ingresos</span><b>${priceHtml(t.revenue, b, { block: true })}</b>${change(t.revenue, s.previous.revenue)}</div>
+      <div class="stat"><span>Citas atendidas</span><b>${t.visits}</b>${change(t.visits, s.previous.visits)}</div>
+      <div class="stat"><span>Ticket promedio</span><b>${money(t.avgTicket, b)}</b><span class="stat-sub">por cita</span></div>
+      <div class="stat"><span>Clientes</span><b>${t.clients}</b><span class="stat-sub">${t.newClients} ${t.newClients === 1 ? 'nuevo' : 'nuevos'}</span></div>
+    </div>
+
+    ${
+      s.isCurrent && t.upcoming
+        ? `<p class="stats-note load-in" style="--d:2">📅 Quedan <b>${t.upcoming}</b> ${t.upcoming === 1 ? 'cita confirmada' : 'citas confirmadas'} este mes por <b>${priceHtml(t.upcomingRevenue, b)}</b> más.</p>`
+        : ''
+    }
+
+    <div class="stats-grid">
+      <div class="card reveal">
+        <h3>Servicios más pedidos</h3>
+        ${s.services.length ? bars(s.services, { value: (r) => r.count, label: (r) => esc(r.name), sub: (r) => `${r.count} · ${esc(money(r.revenue, b))}` }) : '<p class="muted small">Sin citas atendidas este mes.</p>'}
+      </div>
+      <div class="card reveal" style="--i:1">
+        <h3>Días con más trabajo</h3>
+        ${
+          t.visits
+            ? bars(order, { value: (r) => r.n, label: (r) => WD[r.i], sub: (r) => String(r.n) }) +
+              `<p class="muted small" style="margin:10px 0 0">El día más lleno: <b>${WD[best.i]}</b>.</p>`
+            : '<p class="muted small">Sin citas atendidas este mes.</p>'
+        }
+      </div>
+      ${
+        s.staff.length
+          ? `<div class="card reveal" style="--i:2">
+        <h3>Equipo</h3>
+        ${bars(s.staff, { value: (r) => r.revenue, label: (r) => esc(r.name), sub: (r) => `${r.count} citas · ${esc(money(r.revenue, b))}` })}
+      </div>`
+          : ''
+      }
+      <div class="card reveal" style="--i:3">
+        <h3>Reservas y asistencia</h3>
+        <ul class="stats-list">
+          <li><span>Agendadas en línea</span><b>${t.online} de ${t.booked}</b></li>
+          <li><span>Canceladas</span><b>${t.cancels}</b></li>
+          <li><span>No vinieron</span><b>${t.noShows}${showRate ? ` <span class="muted small">(${showRate}%)</span>` : ''}</b></li>
+          <li><span>Reseñas</span><b>${t.reviews ? `${t.reviews} · ★ ${t.rating.toLocaleString('es')}` : '0'}</b></li>
+        </ul>
+      </div>
+    </div>`;
+
+  el.onclick = (e) => {
+    const btn = e.target.closest('[data-month]');
+    if (!btn || btn.disabled) return;
+    state.statsMonth = btn.dataset.month;
+    renderTab();
+  };
+}
+
