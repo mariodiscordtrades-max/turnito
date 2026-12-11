@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Chulito de Vení (mismo trazo que public/img/logo-mark.svg, dentro de la zona segura del ícono). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <group android:translateX="21" android:translateY="21" android:scaleX="1.375" android:scaleY="1.375">
+        <path android:pathData="M12.5,23.5l8.6,10.2L35.5,15.5" android:strokeColor="#FFF4E6" android:strokeWidth="6"
+            android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000" />
+        <path android:pathData="M24.6,12.6l5.6,-5.4" android:strokeColor="#FFC23D" android:strokeWidth="4.4"
+            android:strokeLineCap="round" android:fillColor="#00000000" />
+    </group>
+</vector>

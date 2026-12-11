@@ -5,3 +5,8 @@ data/
 .env*
 .claude/settings.local.json
 capturas/
+
+# App de Android: llave de firma y paquetes (no se suben a git)
+app-android/
+android-app/node_modules/
+android-app/android/app/google-services.json

@@ -1,0 +1,16 @@
+{
+  "appId": "com.veni.app",
+  "appName": "Vení",
+  "webDir": "www",
+  "server": {
+    "url": "https://turnito-eta.vercel.app/panel",
+    "allowNavigation": ["turnito-eta.vercel.app"],
+    "errorPath": "offline.html"
+  },
+  "android": {
+    "backgroundColor": "#140B2B"
+  },
+  "plugins": {
+    "PushNotifications": { "presentationOptions": ["badge", "sound", "alert"] }
+  }
+}

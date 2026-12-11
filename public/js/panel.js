@@ -1657,8 +1657,12 @@ const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platfor
 const installed = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
 const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 
+// Dentro de la app de Android (Capacitor) los avisos son nativos, por Firebase.
+const nativePush = () => (window.Capacitor?.isNativePlatform?.() && window.Capacitor.Plugins?.PushNotifications) || null;
+const FCM_KEY = 'turnito:fcm';
+
 function pushCardHtml() {
-  if (!state.config.pushKey) return '';
+  if (nativePush() ? !state.config.nativePush : !state.config.pushKey) return '';
   return `<div class="side-card push-card" id="push-card"><span class="side-label">${ICON.bell} Avisos de citas</span><div id="push-body" class="small muted">…</div></div>`;
 }
 
@@ -1673,6 +1677,7 @@ async function currentSubscription() {
 }
 
 async function bindPushCard() {
+  if (nativePush()) return bindNativePushCard();
   const box = $('#push-body');
   if (!box) return;
   const paint = (html) => {
@@ -1730,6 +1735,94 @@ async function bindPushCard() {
       toast(err.message, 'err');
     }
     bindPushCard();
+  };
+}
+
+/** Pide el token de Firebase a la app y lo registra en el servidor. Devuelve el token. */
+let nativeReady = null;
+function nativeToken() {
+  const PN = nativePush();
+  nativeReady ??= (async () => {
+    // Canal con sonido e importancia alta: el aviso aparece arriba de la pantalla aunque estés en otra app.
+    await PN.createChannel({ id: 'citas', name: 'Citas nuevas', description: 'Cuando un cliente reserva', importance: 5, visibility: 1, vibration: true }).catch(() => {});
+    PN.addListener('pushNotificationActionPerformed', (e) => {
+      const url = e.notification?.data?.url;
+      if (typeof url === 'string' && url.startsWith('/') && !url.startsWith('//')) location.href = url;
+    });
+  })();
+  return nativeReady.then(
+    () =>
+      new Promise((resolve, reject) => {
+        let done = false;
+        const finish = (fn, v) => {
+          if (done) return;
+          done = true;
+          ok.then((h) => h.remove());
+          bad.then((h) => h.remove());
+          fn(v);
+        };
+        const ok = PN.addListener('registration', (t) => finish(resolve, t.value));
+        const bad = PN.addListener('registrationError', (e) => finish(reject, new Error(`No se pudo activar: ${e.error || 'error'}`)));
+        PN.register().catch((e) => finish(reject, e));
+        setTimeout(() => finish(reject, new Error('El celular no respondió. Revisa tu internet e intenta de nuevo.')), 20000);
+      }),
+  );
+}
+
+async function bindNativePushCard() {
+  const PN = nativePush();
+  const box = $('#push-body');
+  if (!box) return;
+  const paint = (html) => {
+    if (document.contains(box)) box.innerHTML = html;
+  };
+  const { receive } = await PN.checkPermissions().catch(() => ({ receive: 'prompt' }));
+  let mine = false;
+  if (receive === 'granted' && localStorage.getItem(FCM_KEY)) {
+    // Se reenvía por si el token cambió o el servidor lo perdió.
+    try {
+      const token = await nativeToken();
+      localStorage.setItem(FCM_KEY, token);
+      mine = (await api('/api/my/push', { method: 'POST', body: { fcmToken: token, sync: true } })).mine !== false;
+    } catch {}
+  }
+  if (receive === 'denied') {
+    paint('Bloqueaste los avisos de Vení. Actívalos en Ajustes → Apps → Vení → Notificaciones y vuelve aquí.');
+  } else if (mine) {
+    paint(`<p style="margin:6px 0 10px;color:var(--ok);font-weight:600">Activados en esta app ✓</p>
+      <div class="actions"><button type="button" class="btn btn-ghost btn-sm" data-push="test">Probar</button>
+      <button type="button" class="link-btn" data-push="off">Desactivar</button></div>`);
+  } else {
+    paint(`<p style="margin:6px 0 10px">Recibe un aviso en este celular cada vez que un cliente reserve, aunque la app esté cerrada.</p>
+      <button type="button" class="btn btn-sm" data-push="on">${ICON.bell} Activar avisos</button>`);
+  }
+  $('#push-card').onclick = async (e) => {
+    const btn = e.target.closest('[data-push]');
+    if (!btn) return;
+    btn.disabled = true;
+    try {
+      if (btn.dataset.push === 'on') {
+        const perm = await PN.requestPermissions();
+        if (perm.receive !== 'granted') throw new Error('Sin permiso no podemos avisarte. Puedes activarlo en los ajustes del celular.');
+        const token = await nativeToken();
+        await api('/api/my/push', { method: 'POST', body: { fcmToken: token } });
+        localStorage.setItem(FCM_KEY, token);
+        toast('¡Listo! Te avisaremos en este celular cuando alguien reserve.');
+      } else if (btn.dataset.push === 'off') {
+        const token = localStorage.getItem(FCM_KEY);
+        if (token) await api('/api/my/push', { method: 'DELETE', body: { endpoint: `fcm:${token}` } });
+        localStorage.removeItem(FCM_KEY);
+        await PN.unregister().catch(() => {});
+        toast('Avisos desactivados en este celular');
+      } else {
+        const r = await api('/api/my/push/test', { method: 'POST' });
+        if (r.sent) toast(`Aviso enviado a ${r.sent} ${r.sent === 1 ? 'dispositivo' : 'dispositivos'}. Debería llegarte en unos segundos.`);
+        else toast(`No se pudo enviar (código ${r.errors.join(', ') || 'sin dispositivos'}). Desactiva y vuelve a activar los avisos.`, 'err');
+      }
+    } catch (err) {
+      toast(err.message, 'err');
+    }
+    bindNativePushCard();
   };
 }
 

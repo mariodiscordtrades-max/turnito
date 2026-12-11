@@ -11,7 +11,7 @@ import { sendEmail, resetEmail, emailEnabled, isProduction } from './lib/mail.js
 import { saveImage, deleteImage, sniffImage, storageEnabled, uploadsDir } from './lib/storage.js';
 import { getRates, RATE_MODES } from './lib/rates.js';
 import { freeTimes, whoCanTake, pickStaff, dayClosed, blocksOn, parseServiceIds } from './lib/avail.js';
-import { pushEnabled, pushPublicKey, cleanSubscription, notifyBusiness } from './lib/push.js';
+import { pushEnabled, pushPublicKey, cleanSubscription, notifyBusiness, nativePushEnabled, cleanFcmToken, FCM_PREFIX } from './lib/push.js';
 import { negocioPage } from './lib/pages.js';
 import { waitUntil } from '@vercel/functions';
 
@@ -551,6 +551,7 @@ app.get('/api/config', (req, res) => {
     photos: storageEnabled,
     maxGallery: MAX_GALLERY,
     pushKey: pushEnabled ? pushPublicKey : null,
+    nativePush: nativePushEnabled, // la app de Android puede recibir avisos (Firebase)
   });
 });
 
@@ -1406,8 +1407,16 @@ app.delete('/api/my/blocks/:id', requireBusiness, async (req, res) => {
 const MAX_DEVICES = 10;
 
 app.post('/api/my/push', requireBusiness, async (req, res) => {
-  if (!pushEnabled) fail(503, 'Los avisos todavía no están activados en este sitio');
-  const sub = cleanSubscription(req.body.subscription) ?? fail(400, 'Este navegador no permite avisos');
+  let sub;
+  if (req.body.fcmToken !== undefined) {
+    // App de Android: token de Firebase en vez de suscripción web.
+    if (!nativePushEnabled) fail(503, 'Los avisos de la app todavía no están activados');
+    const token = cleanFcmToken(req.body.fcmToken) ?? fail(400, 'Token de avisos no válido');
+    sub = { endpoint: FCM_PREFIX + token, p256dh: '', auth: '' };
+  } else {
+    if (!pushEnabled) fail(503, 'Los avisos todavía no están activados en este sitio');
+    sub = cleanSubscription(req.body.subscription) ?? fail(400, 'Este navegador no permite avisos');
+  }
   // sync: el panel la reenvía sola al abrirse. Así no se pasa en silencio a otra cuenta abierta en el
   // mismo navegador; para cambiarla de cuenta hay que tocar «Activar avisos» (sin sync).
   const sync = req.body.sync === true;
