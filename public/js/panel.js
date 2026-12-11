@@ -64,6 +64,16 @@ document.addEventListener('click', (e) => {
   a.href = url.toString();
 });
 
+/**
+ * El panel usa el color que el negocio eligió para su página ("rojo-oscuro" → rojo). Claro u oscuro lo
+ * decide el botón ☀️/🌙 del panel, no el fondo de la página pública. Vení no lleva atributo.
+ */
+function panelStyle(style = '') {
+  const color = style.replace(/-oscuro$/, '') || 'veni';
+  if (color === 'veni') delete document.body.dataset.estilo;
+  else document.body.dataset.estilo = color;
+}
+
 // ---------- Primer paso: crear el negocio ----------
 
 function renderSetup() {
@@ -357,6 +367,7 @@ function bindRate() {
 
 function renderShell() {
   const b = state.biz;
+  panelStyle(b.style);
   const link = `${location.origin}/negocio?s=${encodeURIComponent(b.slug)}`;
   const shortLink = link.replace(/^https?:\/\//, '');
   app.innerHTML = `
