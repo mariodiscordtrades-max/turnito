@@ -594,6 +594,9 @@ async function renderAgenda(el, ticket) {
       return renderTab();
     }
 
+    const cp = e.target.closest('[data-copy-appt]');
+    if (cp) return copyApptLink(cp);
+
     const btn = e.target.closest('[data-status]');
     if (!btn) return;
     if (btn.dataset.status === 'cancelada' && !confirm('¿Cancelar esta cita? El horario quedará libre.')) return;
@@ -729,13 +732,15 @@ function apptCard(a, i, isNext = false) {
   const ended = a.date < today || (a.date === today && a.end <= nowHHMM(b.tz));
   const act = (status, label, cls = 'btn-ghost') =>
     `<button class="btn ${cls} btn-sm" data-id="${a.id}" data-from="${a.status}" data-status="${status}">${label}</button>`;
+  const copy = `<button class="btn btn-ghost btn-sm" data-copy-appt="${esc(ticket)}" title="El enlace de la cita para el cliente: la ve, la cancela o deja su reseña, y le queda en «Mis citas»">Copiar enlace</button>`;
   const actions =
-    a.status === 'confirmada'
+    copy +
+    (a.status === 'confirmada'
       ? `${a.clientPhone && !ended ? `<a class="btn btn-wa btn-sm" target="_blank" rel="noopener" href="${esc(waLink(a.clientPhone, reminder))}">Recordar</a>` : ''}
          ${act('completada', 'Atendida')}${act('no_asistio', 'No vino')}${act('cancelada', 'Cancelar', 'btn-danger')}`
       : a.status === 'completada'
         ? `${a.clientPhone ? `<a class="btn btn-wa btn-sm" target="_blank" rel="noopener" href="${esc(waLink(a.clientPhone, askReview))}">Pedir reseña</a>` : ''}${act('confirmada', 'Reabrir')}`
-        : act('confirmada', 'Reabrir');
+        : act('confirmada', 'Reabrir'));
   return `
     <div class="appt is-${a.status} ${isNext ? 'is-next' : ''} reveal" style="--i:${Math.min(i, 6)}">
       <div class="appt-time"><b>${esc(fmtTime(a.start, b))}</b><span>hasta ${esc(fmtTime(a.end, b))}</span></div>
@@ -2157,3 +2162,15 @@ function nowHHMM(tz) {
   return new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date());
 }
 
+// Enlace de la cita para el cliente (se lo pasas por donde quieras).
+async function copyApptLink(btn) {
+  const link = btn.dataset.copyAppt;
+  try {
+    await navigator.clipboard.writeText(link);
+    btn.textContent = 'Copiado ✓';
+    toast('Enlace copiado. Envíaselo al cliente: ahí ve su cita y le queda en «Mis citas».');
+    setTimeout(() => (btn.textContent = 'Copiar enlace'), 1800);
+  } catch {
+    prompt('Copia este enlace:', link);
+  }
+}
