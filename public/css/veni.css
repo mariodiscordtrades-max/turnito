@@ -333,7 +333,10 @@ input:focus, select:focus, textarea:focus { border-color: var(--noche); box-shad
 }
 .foot-word span { color: var(--fuego); }
 .foot-row { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; font-size: 0.9rem; border-top: 1px solid rgba(255, 255, 255, 0.1); padding-top: 20px; }
-.foot-row nav { display: flex; gap: 20px; }
+.foot-row nav { display: flex; flex-wrap: wrap; gap: 10px 20px; }
+.foot-row nav a { white-space: nowrap; }
+.foot-row .foot-legal-row { flex-basis: 100%; font-size: 0.82rem; }
+.foot-row .foot-legal-row a { color: #b8aed2; font-weight: 500; }
 .foot-row a { color: #fff; text-decoration: none; font-weight: 600; }
 .foot-row a:hover { color: var(--fuego); }
 

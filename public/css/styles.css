@@ -760,6 +760,10 @@ h3 { font-weight: 700; letter-spacing: -0.02em; }
   .tabbar a.on svg { stroke-width: 2.4; }
   .tabbar a:active { background: rgba(255, 255, 255, 0.2); }
   body.has-tabbar { padding-bottom: calc(84px + env(safe-area-inset-bottom)); }
+  /* Si la página termina en el pie, el pie llega hasta abajo (sin franja de otro color bajo la barra). */
+  body.has-tabbar:has(> footer) { padding-bottom: 0; }
+  body.has-tabbar > footer.foot { padding-bottom: calc(24px + 84px + env(safe-area-inset-bottom)); }
+  body.has-tabbar > footer.foot-big { padding-bottom: calc(34px + 84px + env(safe-area-inset-bottom)); }
   body.has-tabbar .toast { bottom: calc(96px + env(safe-area-inset-bottom)); }
   #resultados { scroll-margin-top: 76px; }
 }
