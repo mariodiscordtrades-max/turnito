@@ -33,6 +33,7 @@ function notFound() {
 
 function render(a) {
   const b = a.business;
+  if (b.style) document.body.dataset.estilo = b.style; // los colores que eligió el negocio
   const [icon, title, cls] = STATUS[a.status] ?? STATUS.confirmada;
   const msg = `Hola ${b.name}, soy ${a.clientName}. Tengo una cita el ${longDate(a.date)} a las ${fmtTime(a.start, b)} (${a.serviceName}).`;
   const link = `${location.origin}/reserva?c=${encodeURIComponent(a.code)}`;

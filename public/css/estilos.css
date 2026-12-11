@@ -1,0 +1,124 @@
+/*
+ * Estilos que cada negocio elige para su página pública: <body class="pub" data-estilo="...">.
+ * Sin data-estilo se ve con los colores de Vení. La lista y sus nombres están en lib/pages.js (ESTILOS).
+ *
+ * Cada estilo cambia los colores base de veni.css:
+ *   --noche = bordes, sombras y fondos oscuros · --fuego = color de acento (botones, hora elegida)
+ *   --oro/--crema/--bg = fondo de la página · --est-cover = portada y perfil cuando no hay foto
+ *   --on-accent = color del texto encima del acento
+ */
+
+/* Los alias de veni.css (--brand = --fuego…) se calculan en :root: hay que volver a enlazarlos aquí. */
+body.pub[data-estilo] {
+  --on-accent: #fff; --card: #fff;
+  --brand: var(--fuego); --mango: var(--fuego); --plum: var(--noche); --plum-2: var(--noche-3); --night: var(--noche);
+  --bg: var(--crema); --parchita: var(--oro); --line-strong: var(--noche);
+}
+
+/* ---------- Claros ---------- */
+
+body.pub[data-estilo='plateado'] {
+  --noche: #2a2e35; --noche-2: #3a3f48; --noche-3: #4b515b;
+  --fuego: #6b7480; --fuego-2: #8c95a1; --brand-dark: #4f5762; --brand-soft: #e3e6ea;
+  --oro: #eceef1; --crema: #f4f5f7; --arena: #f7f8f9; --sand-1: #e8eaee; --sand-2: #dde1e6;
+  --line: #d6dae0; --ink: #1d2026; --ink-2: #3c414a; --muted: #6c7380; --plum-soft: #e6e9ed;
+  --est-cover: linear-gradient(135deg, #f7f8fa, #c9ced6 55%, #8f98a4);
+}
+
+body.pub[data-estilo='blanco'] {
+  --noche: #111; --noche-2: #222; --noche-3: #333;
+  --fuego: #111; --fuego-2: #333; --brand-dark: #000; --brand-soft: #efefef;
+  --oro: #fff; --crema: #fff; --arena: #fff; --sand-1: #f6f6f7; --sand-2: #ececee;
+  --line: #e4e4e7; --ink: #111; --ink-2: #3a3a3d; --muted: #6e6e73; --plum-soft: #f1f1f3;
+  --hard: 0 2px 10px rgba(0, 0, 0, 0.06); --hard-lg: 0 12px 32px -14px rgba(0, 0, 0, 0.22);
+  --est-cover: linear-gradient(135deg, #ffffff, #eeeef0 60%, #d9d9dd);
+}
+/* Blanco: líneas finas en lugar de bordes gruesos. */
+body.pub[data-estilo='blanco'] :is(.card, .svc, .slot, .day, .summary, .biz-banner, .biz-head .avatar) { border-width: 1px; border-color: #e4e4e7; }
+body.pub[data-estilo='blanco'] :is(.svc, .slot, .day) { box-shadow: none; }
+body.pub[data-estilo='blanco'] .card, body.pub[data-estilo='blanco'] .biz-banner { box-shadow: var(--hard-lg); }
+body.pub[data-estilo='blanco'] :is(.slot.on, .day.on) { box-shadow: none; border-color: #111; }
+body.pub[data-estilo='blanco'] .svc.on { box-shadow: 0 0 0 2px #111; }
+body.pub[data-estilo='blanco'] .tab.on { box-shadow: none; background: #fff; color: #111; }
+
+body.pub[data-estilo='verde'] {
+  --noche: #0f2e1f; --noche-2: #17402c; --noche-3: #1f5239;
+  --fuego: #1f8a4c; --fuego-2: #2fae63; --brand-dark: #156a39; --brand-soft: #d9f0e2;
+  --oro: #eef5ef; --crema: #f4f9f5; --arena: #f6faf7; --sand-1: #e4efe7; --sand-2: #d6e7db;
+  --line: #cfe1d4; --ink: #0f2e1f; --ink-2: #2f4a3c; --muted: #5d7568; --plum-soft: #e2efe6;
+  --est-cover: linear-gradient(135deg, #d9f0e2, #7cc79a 55%, #1f8a4c);
+}
+
+body.pub[data-estilo='azul'] {
+  --noche: #0b1f3a; --noche-2: #13305a; --noche-3: #1c4078;
+  --fuego: #2563eb; --fuego-2: #4f86f7; --brand-dark: #1a4fc2; --brand-soft: #dde8fd;
+  --oro: #eef3fb; --crema: #f4f7fc; --arena: #f6f9fd; --sand-1: #e4ecf8; --sand-2: #d6e1f3;
+  --line: #d3deef; --ink: #0b1f3a; --ink-2: #2c3f5c; --muted: #5d6f8a; --plum-soft: #e2eaf7;
+  --est-cover: linear-gradient(135deg, #dde8fd, #86a9f2 55%, #2563eb);
+}
+
+body.pub[data-estilo='rojo'] {
+  --noche: #2a0d0d; --noche-2: #3d1414; --noche-3: #521b1b;
+  --fuego: #c62828; --fuego-2: #e04848; --brand-dark: #9e1c1c; --brand-soft: #fbe0de;
+  --oro: #fbf1f0; --crema: #fdf6f5; --arena: #fdf7f6; --sand-1: #f6e4e2; --sand-2: #efd5d2;
+  --line: #ecd2cf; --ink: #2a0d0d; --ink-2: #4e2a2a; --muted: #85605e; --plum-soft: #f6e3e1;
+  --est-cover: linear-gradient(135deg, #fbe0de, #e98b85 55%, #c62828);
+}
+
+body.pub[data-estilo='rosado'] {
+  --noche: #3a1026; --noche-2: #4f1734; --noche-3: #662043;
+  --fuego: #e0457b; --fuego-2: #ef6f9b; --brand-dark: #b92f60; --brand-soft: #fce1eb;
+  --oro: #fdf1f5; --crema: #fef6f9; --arena: #fef7fa; --sand-1: #f8e3eb; --sand-2: #f2d4e0;
+  --line: #efd3de; --ink: #3a1026; --ink-2: #5a2c43; --muted: #8b6176; --plum-soft: #f8e4ec;
+  --est-cover: linear-gradient(135deg, #fce1eb, #f29abb 55%, #e0457b);
+}
+
+/* ---------- Oscuros ---------- */
+
+body.pub:is([data-estilo='negro'], [data-estilo='dorado']) {
+  color-scheme: dark;
+  --noche: #000; --noche-2: #1c1c1f; --noche-3: #2a2a2e;
+  --oro: #0b0b0c; --crema: #0b0b0c; --bg: #0b0b0c; --arena: #141416; --card: #161618;
+  --sand-1: #1c1c1f; --sand-2: #242428;
+  --line: #2e2e33; --line-strong: #3d3d43; --ink: #f2f2f2; --ink-2: #c9c9ce; --muted: #8e8e96; --plum-soft: #1f1f23;
+  --fuego: #f2f2f2; --fuego-2: #fff; --brand-dark: #d0d0d0; --brand-soft: #26262a; --on-accent: #0b0b0c;
+  --ok: #3ccf9b; --ok-soft: #10302a;
+  --hard: 4px 4px 0 #000; --hard-lg: 7px 7px 0 #000;
+  --est-cover: linear-gradient(135deg, #2a2a2e, #0b0b0c);
+  background: var(--bg); color: var(--ink);
+}
+body.pub[data-estilo='dorado'] {
+  --noche: #000; --oro: #17130c; --crema: #17130c; --bg: #17130c; --arena: #1f1a11; --card: #221c13;
+  --sand-1: #2a2318; --sand-2: #332a1d; --line: #3a3122; --line-strong: #4d412d;
+  --ink: #f6eedd; --ink-2: #d9ccb1; --muted: #a8987a; --plum-soft: #2a2318;
+  --fuego: #d4a645; --fuego-2: #e6bf68; --brand-dark: #b08530; --brand-soft: #3a2f1a; --on-accent: #17130c;
+  --est-cover: linear-gradient(135deg, #3a2f1a, #17130c 60%), #17130c;
+}
+/* En los oscuros los bordes son finos y claros, y las superficies grises en vez de blancas. */
+body.pub:is([data-estilo='negro'], [data-estilo='dorado']) :is(.card, .svc, .slot, .day, .summary, .biz-banner, .biz-head .avatar, .chip, .pay-chip, .staff-pick label, input, select, textarea, .phone-input, .btn-ghost, .hours-table, .empty) {
+  background-color: var(--card); color: var(--ink); border-color: var(--line-strong);
+}
+body.pub:is([data-estilo='negro'], [data-estilo='dorado']) :is(.svc, .slot, .day) { box-shadow: none; }
+body.pub:is([data-estilo='negro'], [data-estilo='dorado']) .svc:hover { box-shadow: 0 0 0 1px var(--fuego); }
+body.pub:is([data-estilo='negro'], [data-estilo='dorado']) .svc.on { background: var(--sand-2); color: var(--ink); box-shadow: 0 0 0 2px var(--fuego); }
+body.pub:is([data-estilo='negro'], [data-estilo='dorado']) .svc.on :is(.muted, .bs) { color: var(--ink-2); }
+body.pub:is([data-estilo='negro'], [data-estilo='dorado']) :is(.slot.on, .day.on) { background: var(--fuego); color: var(--on-accent); border-color: var(--fuego); box-shadow: none; }
+body.pub:is([data-estilo='negro'], [data-estilo='dorado']) .pill { background: var(--sand-2); color: var(--ink); }
+body.pub:is([data-estilo='negro'], [data-estilo='dorado']) .tabs { background: var(--sand-1); }
+body.pub:is([data-estilo='negro'], [data-estilo='dorado']) .tab.on { box-shadow: none; }
+body.pub:is([data-estilo='negro'], [data-estilo='dorado']) .top { background: rgba(11, 11, 12, 0.92); border-bottom-color: var(--line); }
+body.pub[data-estilo='dorado'] .top { background: rgba(23, 19, 12, 0.92); }
+body.pub:is([data-estilo='negro'], [data-estilo='dorado']) :is(.logo, .top .link, .foot) { color: var(--ink); }
+body.pub:is([data-estilo='negro'], [data-estilo='dorado']) .day:disabled { opacity: 0.4; }
+body.pub:is([data-estilo='negro'], [data-estilo='dorado']) .skel { background: linear-gradient(90deg, #1c1c1f 0, #26262a 160px, #1c1c1f 320px); background-size: 960px 100%; }
+
+/* ---------- Comunes a todos los estilos ---------- */
+
+/* Texto encima del acento (en negro y dorado el acento es claro: el texto va oscuro). */
+body.pub[data-estilo] :is(.btn:not(.btn-ghost):not(.btn-wa), .tab.on, .slot.on, .day.on) { color: var(--on-accent); }
+body.pub[data-estilo] .tab.on { box-shadow: none; }
+/* Portada y perfil sin foto: con los colores del estilo (en lugar del degradado de Vení). */
+body.pub[data-estilo] .biz-banner:not(.has-photo) { background: var(--est-cover) !important; }
+body.pub[data-estilo] .avatar:not(.has-photo) { background: var(--noche) !important; color: var(--fuego); }
+body.pub[data-estilo='blanco'] .avatar:not(.has-photo) { background: #111 !important; color: #fff; }
+body.pub:is([data-estilo='negro'], [data-estilo='dorado']) .avatar:not(.has-photo) { background: var(--sand-2) !important; }

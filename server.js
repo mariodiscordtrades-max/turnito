@@ -12,7 +12,7 @@ import { saveImage, deleteImage, sniffImage, storageEnabled, uploadsDir } from '
 import { getRates, RATE_MODES } from './lib/rates.js';
 import { freeTimes, whoCanTake, pickStaff, dayClosed, blocksOn, parseServiceIds } from './lib/avail.js';
 import { pushEnabled, pushPublicKey, cleanSubscription, notifyBusiness, nativePushEnabled, cleanFcmToken, FCM_PREFIX } from './lib/push.js';
-import { negocioPage } from './lib/pages.js';
+import { negocioPage, ESTILOS, styleOf } from './lib/pages.js';
 import { waitUntil } from '@vercel/functions';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -89,6 +89,7 @@ function pageMeta(b, cheapest) {
     image: abs(b.banner_url) || abs(b.avatar_url) || `${APP_URL}/img/og.png`,
     imageAlt: b.name,
     url: `${APP_URL}/negocio?s=${encodeURIComponent(b.slug)}`,
+    style: b.style,
   };
 }
 // En local servimos /public; en Vercel lo sirve su CDN directamente, salvo la portada "/", que pasa por
@@ -378,6 +379,7 @@ function publicBusiness(b) {
     ...rateFields(b, c),
     avatarUrl: b.avatar_url || null,
     bannerUrl: b.banner_url || null,
+    style: styleOf(b.style),
   };
 }
 
@@ -552,6 +554,7 @@ app.get('/api/config', (req, res) => {
     maxGallery: MAX_GALLERY,
     pushKey: pushEnabled ? pushPublicKey : null,
     nativePush: nativePushEnabled, // la app de Android puede recibir avisos (Firebase)
+    styles: Object.fromEntries(Object.entries(ESTILOS).map(([k, v]) => [k, { label: v.label, swatch: v.swatch }])),
   });
 });
 
@@ -900,6 +903,7 @@ function businessInput(body) {
     // En el orden de la lista oficial y sin repetidos.
     paymentMethods: Object.keys(options).filter((k) => methods.includes(k)),
     paymentNotes: text(body.paymentNotes, { field: 'Las indicaciones de pago', max: 300 }),
+    style: body.style == null ? null : Object.hasOwn(ESTILOS, String(body.style)) ? String(body.style) : fail(400, 'Estilo no válido'),
   };
 }
 
@@ -914,9 +918,9 @@ app.post('/api/my/business', requireUser, async (req, res) => {
       // El slug no cambia al renombrar: los enlaces ya compartidos siguen funcionando.
       await q(
         `UPDATE businesses SET name = $1, category = $2, country = $3, city = $4, address = $5, whatsapp = $6, description = $7,
-                               capacity = $8, payment_methods = $9, payment_notes = $10
-         WHERE id = $11`,
-        [d.name, d.category, d.country, d.city, d.address, d.whatsapp, d.description, d.capacity, d.paymentMethods.join(','), d.paymentNotes, existing.id],
+                               capacity = $8, payment_methods = $9, payment_notes = $10, style = COALESCE($11, style)
+         WHERE id = $12`,
+        [d.name, d.category, d.country, d.city, d.address, d.whatsapp, d.description, d.capacity, d.paymentMethods.join(','), d.paymentNotes, d.style, existing.id],
       );
       await refreshSearch(q, existing.id);
       return false;

@@ -99,6 +99,7 @@ function businessForm(b) {
         </div>
       </div>
       <div class="field"><label for="b-desc">Descripción</label><textarea id="b-desc" name="description" maxlength="600" placeholder="¿Qué te hace especial?">${esc(b.description || '')}</textarea></div>
+      ${stylePicker(b.style || '')}
       <div class="field">
         <label>Formas de pago que aceptas</label>
         <div class="check-grid" id="pay-box"></div>
@@ -110,6 +111,26 @@ function businessForm(b) {
       </div>
       <button class="btn" type="submit">${b.slug ? 'Guardar cambios' : 'Crear mi página'}</button>
     </form>`;
+}
+
+/** Muestras de colores para elegir cómo se ve la página pública del negocio. */
+function stylePicker(sel) {
+  const styles = state.config.styles;
+  if (!styles) return '';
+  const items = Object.entries(styles)
+    .map(
+      ([k, s]) => `<label class="estilo">
+        <input type="radio" name="style" value="${esc(k)}" ${k === sel ? 'checked' : ''}>
+        <span class="estilo-sw" aria-hidden="true">${s.swatch.map((c) => `<i style="background:${esc(c)}"></i>`).join('')}</span>
+        <span>${esc(s.label)}</span>
+      </label>`,
+    )
+    .join('');
+  return `<div class="field">
+    <label>Estilo de tu página</label>
+    <div class="estilos" role="radiogroup" aria-label="Estilo de tu página">${items}</div>
+    <div class="hint">Los colores con los que tus clientes ven tu página al reservar. Puedes cambiarlo cuando quieras.</div>
+  </div>`;
 }
 
 /** Número guardado (584141234567) como lo escribiría el dueño: 0414-1234567 en Venezuela. */
