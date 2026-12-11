@@ -64,7 +64,7 @@ app.get('/negocio', async (req, res) => {
     try {
       const { query } = await db();
       const b = await one(query, 'SELECT * FROM businesses WHERE slug = $1', [slug]);
-      if (b) addCacheTag(bizTag(b.owner_id)).catch(() => {});
+      if (b) tagCache(bizTag(b.owner_id));
       if (b) meta = pageMeta(b, await one(query, 'SELECT MIN(price) AS p FROM services WHERE business_id = $1 AND active = 1 AND deleted = 0', [b.id]));
     } catch (err) {
       console.error('Vista previa del negocio:', err); // la página igual se muestra, con textos generales
@@ -155,12 +155,24 @@ app.use('/api', async (req, res, next) => {
  * al abrir su página en vez de la versión anterior.
  */
 const bizTag = (ownerId) => `negocio-${ownerId}`;
+// Nunca deben romper la respuesta: según el entorno devuelven una promesa, otra cosa o fallan al llamarlas.
+function tagCache(tag) {
+  Promise.resolve()
+    .then(() => addCacheTag(tag))
+    .catch((err) => console.error('Etiqueta de caché:', err?.message));
+}
+const purgeCache = (tag) =>
+  Promise.resolve()
+    .then(() => dangerouslyDeleteByTag(tag))
+    .catch((err) => console.error('Caché:', err?.message));
 app.use('/api/my', (req, res, next) => {
   if (req.method === 'GET') return next();
   const send = res.json.bind(res);
   res.json = (body) => {
     if (res.statusCode < 400 && req.user) {
-      waitUntil(dangerouslyDeleteByTag(bizTag(req.user.id)).catch((err) => console.error('Caché:', err.message)));
+      try {
+        waitUntil(purgeCache(bizTag(req.user.id)));
+      } catch {}
     }
     return send(body);
   };
@@ -620,7 +632,7 @@ app.get('/api/businesses/:slug', async (req, res) => {
     activeStaff(req.q, b.id),
   ]);
   publicCache(res, 30, 300);
-  addCacheTag(bizTag(b.owner_id)).catch(() => {});
+  tagCache(bizTag(b.owner_id));
   res.json({
     business: publicBusiness(b),
     services: services.map(publicService),
