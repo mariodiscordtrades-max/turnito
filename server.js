@@ -754,6 +754,23 @@ app.get('/api/appointments/:code', async (req, res) => {
   res.json({ appointment: appointmentView(a, b, review) });
 });
 
+// «Mis citas»: el teléfono envía los códigos que guardó y recibe esas citas (las que no existen se omiten).
+app.post('/api/appointments/lookup', async (req, res) => {
+  await limit(req, 'lookup', clientIp(req), ...LIMITS.lookup);
+  const codes = Array.isArray(req.body.codes) ? [...new Set(req.body.codes.filter((c) => typeof c === 'string' && c.length <= 40))].slice(0, 50) : [];
+  if (!codes.length) return res.json({ appointments: [] });
+  const rows = await req.q('SELECT * FROM appointments WHERE code = ANY($1::text[])', [codes]);
+  const bizIds = [...new Set(rows.map((a) => a.business_id))];
+  const [bizRows, reviews] = await Promise.all([
+    bizIds.length ? req.q('SELECT * FROM businesses WHERE id = ANY($1::int[])', [bizIds]) : [],
+    rows.length ? req.q('SELECT appointment_id, stars, comment FROM reviews WHERE appointment_id = ANY($1::int[])', [rows.map((a) => a.id)]) : [],
+  ]);
+  const biz = new Map(bizRows.map((b) => [b.id, b]));
+  const rev = new Map(reviews.map((r) => [r.appointment_id, r]));
+  res.set('Cache-Control', 'no-store');
+  res.json({ appointments: rows.map((a) => appointmentView(a, biz.get(a.business_id), rev.get(a.id) ?? null)) });
+});
+
 app.post('/api/appointments/:code/review', async (req, res) => {
   await limit(req, 'lookup', clientIp(req), ...LIMITS.lookup);
   const a = (await one(req.q, 'SELECT * FROM appointments WHERE code = $1', [String(req.params.code)])) ?? fail(404, 'No encontramos esta cita');

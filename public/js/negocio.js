@@ -1,6 +1,6 @@
 import {
   $, api, esc, priceHtml, fmtTime, since, phoneExample, duration, longDate, shortWeekday, dayNum, todayIn, WEEKDAYS,
-  avatarHtml, coverHtml, waLink, toast, renderNav, params, ARROW, busy, applyStyle, ratingHtml, starsText,
+  avatarHtml, coverHtml, waLink, toast, renderNav, params, ARROW, busy, applyStyle, ratingHtml, starsText, rememberCode,
 } from './common.js';
 import { openLightbox } from './lightbox.js';
 
@@ -346,6 +346,7 @@ async function submit(e) {
       if (form.remember.checked) localStorage.setItem('turnito:cliente', JSON.stringify({ name, phone }));
       else localStorage.removeItem('turnito:cliente');
     } catch {} // recordar los datos es opcional; la cita ya está creada
+    rememberCode(code); // para «Mis citas»
     location.href = `/reserva?c=${encodeURIComponent(code)}&nueva=1`;
   } catch (err) {
     restore();

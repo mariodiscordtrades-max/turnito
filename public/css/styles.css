@@ -744,7 +744,7 @@ h3 { font-weight: 700; letter-spacing: -0.02em; }
     position: fixed; z-index: 40; left: 50%; transform: translateX(-50%);
     bottom: calc(10px + env(safe-area-inset-bottom));
     width: min(420px, calc(100% - 24px));
-    display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; padding: 6px;
+    display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; padding: 6px;
     background: rgba(18, 16, 22, 0.9); -webkit-backdrop-filter: blur(14px); backdrop-filter: blur(14px);
     border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 26px;
     box-shadow: 0 10px 30px rgba(0, 0, 0, 0.28);
@@ -752,7 +752,7 @@ h3 { font-weight: 700; letter-spacing: -0.02em; }
   .tabbar a {
     display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
     min-height: 52px; border-radius: 20px; color: rgba(255, 255, 255, 0.62);
-    text-decoration: none; font-size: 0.7rem; font-weight: 650; letter-spacing: 0.01em;
+    text-decoration: none; font-size: 0.66rem; font-weight: 650; letter-spacing: 0.01em;
     -webkit-tap-highlight-color: transparent; transition: background 0.2s, color 0.2s;
   }
   .tabbar svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
@@ -810,3 +810,22 @@ h3 { font-weight: 700; letter-spacing: -0.02em; }
 .sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 body[data-modo='oscuro'] .review { background: var(--card); }
 body[data-modo='oscuro'] :is(.stars-off, .star-pick label:not(.on)) { color: #4a4a52; }
+
+/* ── Mis citas (cliente) ── */
+.mis-citas { max-width: 720px; padding-top: 28px; padding-bottom: 48px; }
+.mis-citas h1 { margin-bottom: 4px; }
+.mc-title { font-size: 1.15rem; margin: 26px 0 10px; }
+.mc-none { margin-top: 18px; }
+.mc-list { display: grid; gap: 10px; }
+.mc-card { position: relative; background: var(--card, #fff); border: 2px solid var(--noche); border-radius: 18px; box-shadow: 0 3px 0 var(--noche); }
+.mc-main { display: grid; grid-template-columns: 52px 1fr; gap: 12px; align-items: center; padding: 12px 14px; color: inherit; text-decoration: none; }
+.mc-avatar { width: 52px; height: 52px; border-radius: 14px; font-size: 1rem; border: 0; }
+.mc-body { min-width: 0; }
+.mc-biz { font-weight: 800; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-right: 56px; }
+.mc-when { font-weight: 650; margin: 1px 0; }
+.mc-foot { margin-top: 6px; }
+.mc-foot .badge { margin-left: 0; }
+.badge-review { background: #fff4d6; color: #8a5a00; }
+.mc-forget { position: absolute; top: 10px; right: 10px; background: none; border: 0; color: var(--muted); font-size: 0.8rem; font-weight: 600; padding: 4px 6px; cursor: pointer; border-radius: 8px; }
+.mc-forget:hover { color: var(--err, #c62828); }
+@media (max-width: 899px) { .nav-mis-citas { display: none; } }

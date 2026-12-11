@@ -1,4 +1,4 @@
-import { $, api, esc, priceHtml, fmtTime, longDate, titleDate, waLink, toast, renderNav, params, CHECK, confetti, applyStyle, busy, starsText } from './common.js';
+import { $, api, esc, priceHtml, fmtTime, longDate, titleDate, waLink, toast, renderNav, params, CHECK, confetti, applyStyle, busy, starsText, rememberCode } from './common.js';
 
 renderNav();
 
@@ -17,6 +17,7 @@ async function load() {
   if (!code) return notFound();
   try {
     const { appointment } = await api(`/api/appointments/${encodeURIComponent(code)}`);
+    rememberCode(appointment.code); // queda en «Mis citas» de este teléfono
     render(appointment);
     if (isNew && appointment.status === 'confirmada') {
       setTimeout(confetti, 250);

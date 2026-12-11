@@ -360,8 +360,8 @@ export async function renderNav() {
   } catch {}
   if (nav) {
     nav.innerHTML = me.user
-      ? `<a class="link" href="/">Buscar</a><a class="btn btn-sm" href="/panel">Mi panel</a>`
-      : `<a class="link" href="/entrar">Entrar</a><a class="btn btn-sm" href="/entrar?registro=1">Registra tu negocio ${ARROW}</a>`;
+      ? `<a class="link nav-mis-citas" href="/mis-citas">Mis citas</a><a class="btn btn-sm" href="/panel">Mi panel</a>`
+      : `<a class="link nav-mis-citas" href="/mis-citas">Mis citas</a><a class="link" href="/entrar">Entrar</a><a class="btn btn-sm" href="/entrar?registro=1">Registra tu negocio ${ARROW}</a>`;
   }
   return me;
 }
@@ -390,4 +390,27 @@ export function ratingHtml(rating, { long = false } = {}) {
 
 /** Cinco estrellas llenas o vacías (solo para ver). */
 export const starsText = (n) => `<span class="stars" aria-label="${n} de 5 estrellas">${'★'.repeat(n)}<span class="stars-off">${'★'.repeat(5 - n)}</span></span>`;
+
+// «Mis citas» sin cuenta: los códigos de las citas agendadas (o abiertas) desde este teléfono.
+const MY_KEY = 'turnito:citas';
+const MY_MAX = 50;
+export function myCodes() {
+  try {
+    const list = JSON.parse(localStorage.getItem(MY_KEY) || '[]');
+    return Array.isArray(list) ? list.filter((c) => typeof c === 'string').slice(0, MY_MAX) : [];
+  } catch {
+    return [];
+  }
+}
+export function rememberCode(code) {
+  if (!code) return;
+  try {
+    localStorage.setItem(MY_KEY, JSON.stringify([code, ...myCodes().filter((c) => c !== code)].slice(0, MY_MAX)));
+  } catch {} // sin almacenamiento (modo privado): la cita igual queda en su enlace
+}
+export function forgetCode(code) {
+  try {
+    localStorage.setItem(MY_KEY, JSON.stringify(myCodes().filter((c) => c !== code)));
+  } catch {}
+}
 
