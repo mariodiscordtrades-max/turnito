@@ -11,7 +11,7 @@ import { sendEmail, resetEmail, emailEnabled, isProduction } from './lib/mail.js
 import { saveImage, deleteImage, sniffImage, storageEnabled, uploadsDir } from './lib/storage.js';
 import { getRates, RATE_MODES } from './lib/rates.js';
 import { freeTimes, whoCanTake, pickStaff, dayClosed, blocksOn, parseServiceIds } from './lib/avail.js';
-import { pushEnabled, pushPublicKey, cleanSubscription, notifyBusiness, nativePushEnabled, cleanFcmToken, FCM_PREFIX } from './lib/push.js';
+import { pushEnabled, pushPublicKey, cleanSubscription, notifyBusiness, notifyClient, nativePushEnabled, cleanFcmToken, FCM_PREFIX } from './lib/push.js';
 import { negocioPage, COLORES, styleOf, isStyle } from './lib/pages.js';
 import { legalPage, LEGAL_PAGES } from './lib/legal.js';
 import { waitUntil, dangerouslyDeleteByTag } from '@vercel/functions';
@@ -93,7 +93,14 @@ app.get('/negocio', async (req, res) => {
       const { query } = await db();
       const b = await one(query, 'SELECT * FROM businesses WHERE slug = $1', [slug]);
       if (b) res.set('Vercel-Cache-Tag', bizTag(b.owner_id));
-      if (b) meta = pageMeta(b, await one(query, 'SELECT MIN(price) AS p FROM services WHERE business_id = $1 AND active = 1 AND deleted = 0', [b.id]));
+      if (b) {
+        const [services, hours] = await Promise.all([
+          query('SELECT name, price FROM services WHERE business_id = $1 AND active = 1 AND deleted = 0 ORDER BY price LIMIT 30', [b.id]),
+          query('SELECT weekday, open, close FROM hours WHERE business_id = $1 ORDER BY weekday', [b.id]),
+        ]);
+        meta = pageMeta(b, services.length ? { p: services[0].price } : null);
+        meta.jsonLd = businessJsonLd(b, services, hours, meta);
+      }
     } catch (err) {
       console.error('Vista previa del negocio:', err); // la página igual se muestra, con textos generales
       failed = true;
@@ -102,6 +109,55 @@ app.get('/negocio', async (req, res) => {
   // Tras un fallo de la base de datos no se guarda en caché la versión con textos generales.
   res.set('Cache-Control', failed ? 'no-store' : 'public, max-age=0, s-maxage=60, stale-while-revalidate=600');
   res.type('html').send(negocioPage(meta));
+});
+
+// Tipo de negocio para Google (schema.org) según la categoría de Vení.
+const SCHEMA_TYPE = { barberia: 'BarberShop', peluqueria: 'HairSalon', unas: 'NailSalon', spa: 'DaySpa', estetica: 'BeautySalon', cejas: 'BeautySalon', maquillaje: 'BeautySalon', depilacion: 'BeautySalon', tatuajes: 'TattooParlor', salud: 'HealthAndBeautyBusiness' };
+const SCHEMA_DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+/** Ficha del negocio en el formato que lee Google, para que aparezca al buscar «barbería en Maracaibo». */
+function businessJsonLd(b, services, hours, meta) {
+  const c = COUNTRIES[b.country];
+  const data = {
+    '@context': 'https://schema.org',
+    '@type': SCHEMA_TYPE[b.category] ?? 'LocalBusiness',
+    name: b.name,
+    url: meta.url,
+    image: meta.image,
+    description: b.description || meta.description,
+    address: { '@type': 'PostalAddress', streetAddress: b.address || undefined, addressLocality: b.city, addressCountry: b.country },
+    telephone: b.whatsapp ? `+${b.whatsapp}` : undefined,
+    openingHoursSpecification: hours.length
+      ? hours.map((h) => ({ '@type': 'OpeningHoursSpecification', dayOfWeek: `https://schema.org/${SCHEMA_DAYS[h.weekday]}`, opens: h.open, closes: h.close }))
+      : undefined,
+    potentialAction: { '@type': 'ReserveAction', target: meta.url },
+  };
+  if (b.rating_count) {
+    data.aggregateRating = { '@type': 'AggregateRating', ratingValue: Math.round((b.rating_sum / b.rating_count) * 10) / 10, reviewCount: b.rating_count, bestRating: 5, worstRating: 1 };
+  }
+  if (services.length) {
+    data.priceRange = `${c.currency} ${services[0].price}–${services[services.length - 1].price}`;
+    data.makesOffer = services.map((s) => ({ '@type': 'Offer', itemOffered: { '@type': 'Service', name: s.name }, price: s.price, priceCurrency: c.currency }));
+  }
+  return data;
+}
+
+// Lista de páginas para Google y reglas para los buscadores.
+app.get('/sitemap.xml', async (req, res) => {
+  const { query } = await db();
+  const rows = await query('SELECT slug FROM businesses ORDER BY id');
+  const urls = [`${APP_URL}/`, ...rows.map((r) => `${APP_URL}/negocio?s=${encodeURIComponent(r.slug)}`)];
+  const xmlEsc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  res.set('Cache-Control', 'public, max-age=0, s-maxage=3600, stale-while-revalidate=86400');
+  res.type('application/xml').send(
+    `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.map((u) => `  <url><loc>${xmlEsc(u)}</loc></url>`).join('\n')}\n</urlset>\n`,
+  );
+});
+app.get('/robots.txt', (req, res) => {
+  res.set('Cache-Control', 'public, max-age=0, s-maxage=86400');
+  res.type('text/plain').send(
+    ['User-agent: *', 'Allow: /', 'Disallow: /api/', 'Disallow: /panel', 'Disallow: /reserva', 'Disallow: /mis-citas', 'Disallow: /restablecer', 'Disallow: /mudanza', '', `Sitemap: ${APP_URL}/sitemap.xml`, ''].join('\n'),
+  );
 });
 
 /** Título, descripción e imagen que ven WhatsApp, Instagram o Facebook al pegar el enlace. */
@@ -159,6 +215,7 @@ app.use('/api', async (req, res, next) => {
     const conn = await db();
     req.q = conn.query;
     req.tx = conn.tx;
+    kickReminders(conn.query);
     next();
   } catch (err) {
     console.error('No se pudo conectar a la base de datos:', err);
@@ -439,6 +496,7 @@ function publicBusiness(b) {
     bannerUrl: b.banner_url || null,
     style: styleOf(b.style),
     rating: b.rating_count ? { avg: Math.round((b.rating_sum / b.rating_count) * 10) / 10, count: b.rating_count } : null,
+    deposit: depositPublic(b),
   };
 }
 
@@ -609,6 +667,18 @@ function appointmentView(a, biz, review = null) {
     clientName: a.client_name,
     note: a.note,
     canCancel: a.status === 'confirmada' && upcoming,
+    upcoming,
+    serviceId: a.service_id,
+    staffId: a.staff_id,
+    deposit: a.deposit_status
+      ? {
+          amount: a.deposit_amount,
+          status: a.deposit_status,
+          ref: a.deposit_ref,
+          // Los datos para pagar solo hacen falta mientras no esté confirmada.
+          pagoMovil: a.deposit_status !== 'pagado' ? pagoMovilOf(biz) : null,
+        }
+      : null,
     review: review ? { stars: review.stars, comment: review.comment } : null,
     canReview: !review && reviewOpen(a, biz),
     business: publicBusiness(biz),
@@ -744,10 +814,11 @@ app.post('/api/businesses/:slug/appointments', async (req, res) => {
     const who = await reserveSlot(q, b, svc, date, time, { staffId: toId(req.body.staffId) || null });
     const start = toMin(time);
     const newOne = newCode();
+    const dep = depositFor(b, svc.price);
     await q(
-      `INSERT INTO appointments (code, business_id, service_id, service_name, price, client_name, client_phone, note, date, start_min, end_min, created_at, staff_id, staff_name, source)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'web')`,
-      [newOne, b.id, svc.id, svc.name, svc.price, name, phone, note, date, start, start + svc.duration_min, Date.now(), who.staffId, who.staffName],
+      `INSERT INTO appointments (code, business_id, service_id, service_name, price, client_name, client_phone, note, date, start_min, end_min, created_at, staff_id, staff_name, source, deposit_amount, deposit_status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'web', $15, $16)`,
+      [newOne, b.id, svc.id, svc.name, svc.price, name, phone, note, date, start, start + svc.duration_min, Date.now(), who.staffId, who.staffName, dep, dep ? 'pendiente' : ''],
     );
     return { code: newOne, b, svc, start, staffName: who.staffName };
   });
@@ -841,6 +912,196 @@ app.post('/api/appointments/:code/cancel', async (req, res) => {
   );
   if (!updated) fail(409, 'Esta cita ya no se puede cancelar');
   res.json({ appointment: appointmentView(updated, b) });
+});
+
+// ---------- Seña por Pago Móvil (opcional, cada negocio decide) ----------
+
+// Bancos de Venezuela para Pago Móvil (código: nombre).
+const BANKS = {
+  '0102': 'Banco de Venezuela', '0104': 'Venezolano de Crédito', '0105': 'Mercantil', '0108': 'Provincial (BBVA)',
+  '0114': 'Bancaribe', '0115': 'Exterior', '0128': 'Banco Caroní', '0134': 'Banesco', '0137': 'Sofitasa',
+  '0138': 'Banco Plaza', '0146': 'Bangente', '0151': 'BFC Banco Fondo Común', '0156': '100% Banco', '0157': 'DelSur',
+  '0163': 'Banco del Tesoro', '0166': 'Banco Agrícola', '0168': 'Bancrecer', '0169': 'Mi Banco', '0171': 'Banco Activo',
+  '0172': 'Bancamiga', '0174': 'Banplus', '0175': 'Bicentenario', '0177': 'Banfanb', '0191': 'BNC Nacional de Crédito',
+};
+
+function depositOf(b) {
+  try {
+    const d = JSON.parse(b.deposit || '{}');
+    return d && typeof d === 'object' ? d : {};
+  } catch {
+    return {};
+  }
+}
+const depositOn = (b) => COUNTRIES[b.country]?.bolivares && depositOf(b).on === true;
+function depositPublic(b) {
+  if (!depositOn(b)) return null;
+  const d = depositOf(b);
+  return { type: d.type, amount: d.amount };
+}
+/** Monto de la seña para un servicio de este precio (0 si el negocio no pide seña). */
+function depositFor(b, price) {
+  if (!depositOn(b) || !(price > 0)) return 0;
+  const d = depositOf(b);
+  const amount = d.type === 'pct' ? (price * d.amount) / 100 : d.amount;
+  return Math.round(Math.min(amount, price) * 100) / 100;
+}
+function pagoMovilOf(b) {
+  const d = depositOf(b);
+  if (!d.bank) return null;
+  return { bank: d.bank, bankName: BANKS[d.bank] ?? '', phone: d.phone, doc: d.doc, holder: d.holder || '' };
+}
+/** Lo que ve el dueño en su panel: lo público más su configuración de la seña. */
+function ownerBusiness(b) {
+  const d = depositOf(b);
+  return { ...publicBusiness(b), depositConfig: { on: d.on === true, type: d.type || 'fijo', amount: d.amount ?? '', bank: d.bank || '', phone: d.phone || '', doc: d.doc || '', holder: d.holder || '' }, banks: BANKS };
+}
+
+app.put('/api/my/deposit', requireBusiness, async (req, res) => {
+  if (!COUNTRIES[req.biz.country].bolivares) fail(400, 'La seña por Pago Móvil es para negocios en Venezuela');
+  const on = req.body.on === true;
+  const type = req.body.type === 'pct' ? 'pct' : 'fijo';
+  const amount = Number(String(req.body.amount ?? '').replace(',', '.'));
+  const d = { on, type, amount: Number.isFinite(amount) ? Math.round(amount * 100) / 100 : 0 };
+  d.bank = String(req.body.bank ?? '');
+  d.phone = String(req.body.phone ?? '').replace(/\D/g, '');
+  d.doc = String(req.body.doc ?? '').toUpperCase().replace(/[^VEJGP0-9]/g, '');
+  d.holder = text(req.body.holder, { field: 'El titular', max: 80 });
+  if (on) {
+    if (type === 'pct' && !(d.amount >= 5 && d.amount <= 100)) fail(400, 'El porcentaje de la seña va de 5 a 100');
+    if (type === 'fijo' && !(d.amount >= 0.5 && d.amount <= 10000)) fail(400, 'Escribe el monto de la seña, por ejemplo 2');
+    if (!Object.hasOwn(BANKS, d.bank)) fail(400, 'Elige el banco de tu Pago Móvil');
+    if (d.phone.startsWith('58')) d.phone = `0${d.phone.slice(2)}`;
+    if (!/^04\d{9}$/.test(d.phone)) fail(400, 'Escribe el celular de Pago Móvil, por ejemplo 0414-1234567');
+    if (!/^[VEJGP]\d{6,9}$/.test(d.doc)) fail(400, 'Escribe la cédula o RIF, por ejemplo V-12345678');
+  }
+  const row = await one(req.q, 'UPDATE businesses SET deposit = $1 WHERE id = $2 RETURNING *', [JSON.stringify(d), req.biz.id]);
+  res.json({ business: ownerBusiness(row) });
+});
+
+// El cliente avisa que ya pagó la seña (con la referencia del Pago Móvil).
+app.post('/api/appointments/:code/deposit', async (req, res) => {
+  await limit(req, 'lookup', clientIp(req), ...LIMITS.lookup);
+  const ref = String(req.body.ref ?? '').replace(/\D/g, '');
+  if (ref.length < 4 || ref.length > 20) fail(400, 'Escribe la referencia del pago (los números que te dio el banco)');
+  const [a] = await req.q(
+    `UPDATE appointments SET deposit_status = 'reportado', deposit_ref = $2
+     WHERE code = $1 AND status = 'confirmada' AND deposit_status IN ('pendiente', 'reportado') RETURNING *`,
+    [String(req.params.code), ref],
+  );
+  if (!a) fail(409, 'Esta cita ya no espera una seña');
+  const b = await one(req.q, 'SELECT * FROM businesses WHERE id = $1', [a.business_id]);
+  waitUntil(
+    notifyBusiness(req.q, b.id, {
+      title: `Seña reportada · ${a.client_name}`,
+      body: `Ref. ${ref} · ${dayLabel(a.date, b.country)}, ${timeLabel(a.start_min, b.country)}. Revisa tu banco y confírmala.`,
+      url: `/panel?tab=agenda&fecha=${a.date}`,
+      tag: `sena-${a.code}`,
+    }),
+  );
+  res.json({ appointment: appointmentView(a, b) });
+});
+
+// El dueño confirma (o deja pendiente) la seña de una cita.
+app.post('/api/my/appointments/:id/deposit', requireBusiness, async (req, res) => {
+  const status = req.body.status === 'pagado' ? 'pagado' : 'pendiente';
+  const [a] = await req.q(
+    `UPDATE appointments SET deposit_status = $3 WHERE id = $1 AND business_id = $2 AND deposit_status <> '' RETURNING id`,
+    [toId(req.params.id), req.biz.id, status],
+  );
+  if (!a) fail(404, 'No encontramos esta cita');
+  res.json({ ok: true });
+});
+
+// ---------- Recordatorios automáticos al cliente (aviso en su teléfono) ----------
+
+function minutesUntil(a, country) {
+  const now = nowParts(COUNTRIES[country].tz);
+  return daysBetween(now.date, a.date) * 1440 + a.start_min - now.minutes;
+}
+
+app.post('/api/appointments/:code/remind', async (req, res) => {
+  await limit(req, 'lookup', clientIp(req), ...LIMITS.lookup);
+  let sub;
+  if (req.body.fcmToken !== undefined) {
+    if (!nativePushEnabled) fail(503, 'Los avisos de la app todavía no están activados');
+    const token = cleanFcmToken(req.body.fcmToken) ?? fail(400, 'Token de avisos no válido');
+    sub = { endpoint: FCM_PREFIX + token, p256dh: '', auth: '' };
+  } else {
+    if (!pushEnabled) fail(503, 'Los avisos todavía no están activados en este sitio');
+    sub = cleanSubscription(req.body.subscription) ?? fail(400, 'Este navegador no permite avisos');
+  }
+  const a = (await one(req.q, 'SELECT a.*, b.country FROM appointments a JOIN businesses b ON b.id = a.business_id WHERE a.code = $1', [String(req.params.code)])) ?? fail(404, 'No encontramos esta cita');
+  if (a.status !== 'confirmada' || minutesUntil(a, a.country) <= 0) fail(409, 'Esta cita ya pasó o fue cancelada');
+  await req.q(
+    `INSERT INTO client_push (appointment_id, endpoint, p256dh, auth, created_at) VALUES ($1, $2, $3, $4, $5)
+     ON CONFLICT (appointment_id, endpoint) DO UPDATE SET p256dh = EXCLUDED.p256dh, auth = EXCLUDED.auth`,
+    [a.id, sub.endpoint, sub.p256dh, sub.auth, Date.now()],
+  );
+  // Si falta menos de un día, el aviso «de mañana» ya no tiene sentido: queda solo el de una hora antes.
+  if (minutesUntil(a, a.country) <= 1440) await req.q('UPDATE appointments SET reminded = reminded | 1 WHERE id = $1', [a.id]);
+  res.json({ ok: true });
+});
+
+app.delete('/api/appointments/:code/remind', async (req, res) => {
+  await limit(req, 'lookup', clientIp(req), ...LIMITS.lookup);
+  await req.q(
+    'DELETE FROM client_push WHERE endpoint = $2 AND appointment_id = (SELECT id FROM appointments WHERE code = $1)',
+    [String(req.params.code), String(req.body.endpoint ?? '')],
+  );
+  res.json({ ok: true });
+});
+
+/**
+ * Envía los recordatorios que tocan: uno el día antes (hasta 24 h antes) y otro ~1 hora antes.
+ * Se puede llamar muchas veces: cada aviso se «reclama» en la base de datos antes de enviarlo.
+ */
+async function runReminders(q) {
+  const today = new Date().toISOString().slice(0, 10);
+  const rows = await q(
+    `SELECT a.*, b.country, b.name AS biz_name, b.address AS biz_address FROM appointments a
+     JOIN businesses b ON b.id = a.business_id
+     WHERE a.status = 'confirmada' AND a.reminded < 3 AND a.date BETWEEN $1 AND $2
+       AND EXISTS (SELECT 1 FROM client_push c WHERE c.appointment_id = a.id)`,
+    [addDays(today, -1), addDays(today, 2)],
+  );
+  let sent = 0;
+  for (const a of rows) {
+    const mins = minutesUntil(a, a.country);
+    let bit = 0;
+    if (mins <= 0) bit = 3;
+    else if (mins <= 75 && !(a.reminded & 2)) bit = 3;
+    else if (mins <= 1440 && !(a.reminded & 1)) bit = 1;
+    if (!bit) continue;
+    const [claimed] = await q('UPDATE appointments SET reminded = reminded | $2 WHERE id = $1 AND (reminded & $2) <> $2 RETURNING id', [a.id, bit]);
+    if (!claimed || mins <= 0) continue;
+    const now = nowParts(COUNTRIES[a.country].tz);
+    const when = a.date === now.date ? 'Hoy' : a.date === addDays(now.date, 1) ? 'Mañana' : dayLabel(a.date, a.country);
+    const soon = bit === 3 ? ` (en ${mins <= 60 ? `${Math.max(5, Math.round(mins / 5) * 5)} min` : 'una hora'})` : '';
+    const r = await notifyClient(q, a.id, {
+      title: `Recordatorio · ${a.biz_name}`,
+      body: `${when} a las ${timeLabel(a.start_min, a.country)}${soon} · ${a.service_name}${a.staff_name ? ` con ${a.staff_name}` : ''}`,
+      url: `/reserva?c=${encodeURIComponent(a.code)}`,
+      tag: `rec-${a.code}`,
+    });
+    sent += r.sent;
+  }
+  return { checked: rows.length, sent };
+}
+
+let remindersAt = 0;
+function kickReminders(q) {
+  if (Date.now() - remindersAt < 5 * MIN) return;
+  remindersAt = Date.now();
+  waitUntil(runReminders(q).catch((err) => console.error('Recordatorios:', err)));
+}
+
+// Para un reloj externo (cada 15 minutos) y el cron diario de Vercel. Es seguro llamarlo de más.
+app.all('/api/cron/recordatorios', async (req, res) => {
+  remindersAt = Date.now();
+  const r = await runReminders(req.q);
+  res.set('Cache-Control', 'no-store');
+  res.json(r);
 });
 
 // ---------- Cuentas ----------
@@ -1011,7 +1272,7 @@ app.get('/api/me', async (req, res) => {
   const user = await currentUser(req);
   if (!user) return res.json({ user: null, business: null });
   const b = await one(req.q, 'SELECT * FROM businesses WHERE owner_id = $1', [user.id]);
-  res.json({ user, business: b ? publicBusiness(b) : null });
+  res.json({ user, business: b ? ownerBusiness(b) : null });
 });
 
 // ---------- Panel del negocio ----------
@@ -1062,7 +1323,7 @@ app.post('/api/my/business', requireUser, async (req, res) => {
     return true;
   });
   const b = await one(req.q, 'SELECT * FROM businesses WHERE owner_id = $1', [req.user.id]);
-  res.status(created ? 201 : 200).json({ business: publicBusiness(b) });
+  res.status(created ? 201 : 200).json({ business: ownerBusiness(b) });
 });
 
 // ---------- Fotos ----------
@@ -1117,7 +1378,7 @@ app.post(
     }
     await deleteImage(old);
     const b = await one(req.q, 'SELECT * FROM businesses WHERE id = $1', [req.biz.id]);
-    res.status(201).json({ business: publicBusiness(b), photo: photo && publicPhoto(photo) });
+    res.status(201).json({ business: ownerBusiness(b), photo: photo && publicPhoto(photo) });
   },
 );
 
@@ -1130,7 +1391,7 @@ app.delete('/api/my/images/:kind', requireBusiness, async (req, res) => {
   });
   await deleteImage(old);
   const b = await one(req.q, 'SELECT * FROM businesses WHERE id = $1', [req.biz.id]);
-  res.json({ business: publicBusiness(b) });
+  res.json({ business: ownerBusiness(b) });
 });
 
 app.get('/api/my/gallery', requireBusiness, async (req, res) => {
@@ -1187,7 +1448,7 @@ app.put('/api/my/rate', requireBusiness, async (req, res) => {
   } else {
     row = await one(req.q, 'UPDATE businesses SET rate_mode = $1 WHERE id = $2 RETURNING *', [mode, req.biz.id]);
   }
-  res.json({ business: publicBusiness(row) });
+  res.json({ business: ownerBusiness(row) });
 });
 
 app.get('/api/my/services', requireBusiness, async (req, res) => {
@@ -1518,6 +1779,7 @@ app.get('/api/my/appointments', requireBusiness, async (req, res) => {
       staffId: a.staff_id,
       staffName: a.staff_name,
       source: a.source,
+      deposit: a.deposit_status ? { amount: a.deposit_amount, status: a.deposit_status, ref: a.deposit_ref } : null,
     })),
   });
 });

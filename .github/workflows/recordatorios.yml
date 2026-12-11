@@ -1,0 +1,14 @@
+# Cada 15 minutos le pide a Vení que envíe los recordatorios de citas que tocan (un día antes y una hora antes).
+# Es seguro llamarlo de más: cada aviso se envía una sola vez.
+name: Recordatorios de citas
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+permissions: {}
+jobs:
+  avisar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - run: curl -fsS --max-time 60 https://veniapp.vercel.app/api/cron/recordatorios

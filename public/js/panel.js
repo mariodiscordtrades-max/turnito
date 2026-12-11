@@ -604,6 +604,20 @@ async function renderAgenda(el, ticket) {
     const cp = e.target.closest('[data-copy-appt]');
     if (cp) return copyApptLink(cp);
 
+    const dep = e.target.closest('[data-deposit]');
+    if (dep) {
+      dep.disabled = true;
+      try {
+        await api(`/api/my/appointments/${dep.dataset.id}/deposit`, { method: 'POST', body: { status: dep.dataset.deposit } });
+        toast(dep.dataset.deposit === 'pagado' ? 'Seña confirmada' : 'Seña marcada como pendiente');
+        if (!stale(ticket)) renderTab();
+      } catch (err) {
+        toast(err.message, 'err');
+        dep.disabled = false;
+      }
+      return;
+    }
+
     const btn = e.target.closest('[data-status]');
     if (!btn) return;
     if (btn.dataset.status === 'cancelada' && !confirm('¿Cancelar esta cita? El horario quedará libre.')) return;
@@ -760,6 +774,7 @@ function apptCard(a, i, isNext = false) {
           <span>${a.clientPhone ? esc(prettyPhone(a.clientPhone, b)) : 'sin celular'}</span>
         </div>
         ${a.note ? `<div class="small appt-note">📝 ${esc(a.note)}</div>` : ''}
+        ${depositLine(a)}
       </div>
       <div class="appt-actions">${actions}</div>
     </div>`;
@@ -2127,6 +2142,7 @@ async function renderPhotos(el, ticket) {
 async function renderProfile(el) {
   el.innerHTML = `
     <div class="card form-card">${businessForm(state.biz)}</div>
+    ${depositSettingsHtml()}
     <div class="card form-card" style="margin-top:20px">
       <h3>Cambiar contraseña</h3>
       <p class="muted small" style="margin-top:0">Al cambiarla se cierra la sesión en tus otros dispositivos.</p>
@@ -2141,6 +2157,7 @@ async function renderProfile(el) {
       </form>
     </div>`;
   bindBusinessForm(false);
+  bindDepositSettings();
   $('#pass-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     e.stopPropagation(); // que no lo reciba el manejador general de la pestaña
@@ -2390,5 +2407,99 @@ async function renderStats(el, ticket) {
     state.statsMonth = btn.dataset.month;
     renderTab();
   };
+}
+
+// ---------- Seña por Pago Móvil (opcional) ----------
+
+function depositLine(a) {
+  const d = a.deposit;
+  if (!d || a.status === 'cancelada') return '';
+  const b = state.biz;
+  const amount = esc(money(d.amount, b));
+  if (d.status === 'pagado') {
+    return `<div class="appt-sena"><span class="badge badge-completada">✓ Seña ${amount}</span>
+      <button type="button" class="link-btn" data-deposit="pendiente" data-id="${a.id}">Deshacer</button></div>`;
+  }
+  return `<div class="appt-sena"><span class="badge badge-sena">${d.status === 'reportado' ? `Seña reportada · ref. ${esc(d.ref)}` : `Seña pendiente · ${amount}`}</span>
+    <button type="button" class="btn btn-sm ${d.status === 'reportado' ? '' : 'btn-ghost'}" data-deposit="pagado" data-id="${a.id}">Confirmar seña</button></div>`;
+}
+
+function depositSettingsHtml() {
+  const b = state.biz;
+  if (!b.bolivares || !b.depositConfig) return '';
+  const d = b.depositConfig;
+  const banks = Object.entries(b.banks || {});
+  return `
+    <div class="card form-card dep-settings" style="margin-top:20px">
+      <h3>Seña por Pago Móvil <span class="muted small" style="font-weight:500">(opcional)</span></h3>
+      <p class="muted small" style="margin-top:0">Pide un adelanto para apartar la hora: así faltan menos. El cliente ve tus datos de Pago Móvil al agendar, te envía la referencia y tú la confirmas en la agenda.</p>
+      <form id="dep-form" novalidate>
+        <div id="dep-error"></div>
+        <label class="small" style="display:flex;gap:8px;align-items:center;font-weight:600">
+          <input type="checkbox" name="on" style="width:auto" ${d.on ? 'checked' : ''}> Pedir seña al agendar en línea
+        </label>
+        <div class="dep-fields" ${d.on ? '' : 'hidden'}>
+          <div class="field"><label for="dep-type">Tipo de seña</label>
+            <select id="dep-type" name="type">
+              <option value="fijo" ${d.type === 'fijo' ? 'selected' : ''}>Monto fijo (en $)</option>
+              <option value="pct" ${d.type === 'pct' ? 'selected' : ''}>Porcentaje del servicio</option>
+            </select></div>
+          <div class="field"><label for="dep-amount" id="dep-amount-label">${d.type === 'pct' ? 'Porcentaje (%)' : 'Monto ($)'}</label>
+            <input id="dep-amount" name="amount" inputmode="decimal" value="${esc(String(d.amount ?? ''))}" placeholder="${d.type === 'pct' ? '30' : '2'}"></div>
+          <div class="field"><label for="dep-bank">Banco</label>
+            <select id="dep-bank" name="bank"><option value="">Elige tu banco</option>${banks
+              .map(([k, v]) => `<option value="${k}" ${d.bank === k ? 'selected' : ''}>${k} · ${esc(v)}</option>`)
+              .join('')}</select></div>
+          <div class="field"><label for="dep-phone">Celular de Pago Móvil</label>
+            <input id="dep-phone" name="phone" type="tel" inputmode="tel" value="${esc(d.phone)}" placeholder="0414-1234567"></div>
+          <div class="field"><label for="dep-doc">Cédula o RIF</label>
+            <input id="dep-doc" name="doc" value="${esc(d.doc)}" placeholder="V-12345678" autocapitalize="characters"></div>
+          <div class="field"><label for="dep-holder">Titular <span class="muted">(opcional)</span></label>
+            <input id="dep-holder" name="holder" maxlength="80" value="${esc(d.holder)}"></div>
+        </div>
+        <p class="hint" style="margin:0 0 12px">Las citas que agregas tú desde el panel no piden seña.</p>
+        <button class="btn" type="submit">Guardar seña</button>
+      </form>
+    </div>`;
+}
+
+function bindDepositSettings() {
+  const form = $('#dep-form');
+  if (!form) return;
+  form.on.onchange = () => {
+    form.querySelector('.dep-fields').hidden = !form.on.checked;
+  };
+  form.type.onchange = () => {
+    const pct = form.type.value === 'pct';
+    $('#dep-amount-label').textContent = pct ? 'Porcentaje (%)' : 'Monto ($)';
+    form.amount.placeholder = pct ? '30' : '2';
+  };
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    e.stopPropagation(); // que no lo reciba el manejador general de la pestaña
+    const btn = form.querySelector('button[type=submit]');
+    btn.disabled = true;
+    try {
+      const { business } = await api('/api/my/deposit', {
+        method: 'PUT',
+        body: {
+          on: form.on.checked,
+          type: form.type.value,
+          amount: form.amount.value,
+          bank: form.bank.value,
+          phone: form.phone.value,
+          doc: form.doc.value,
+          holder: form.holder.value,
+        },
+      });
+      state.biz = business;
+      $('#dep-error').innerHTML = '';
+      toast(form.on.checked ? 'Listo: tus clientes verán la seña al agendar.' : 'Seña desactivada');
+    } catch (err) {
+      $('#dep-error').innerHTML = `<div class="error-msg">${esc(err.message)}</div>`;
+    } finally {
+      btn.disabled = false;
+    }
+  });
 }
 

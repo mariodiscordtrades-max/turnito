@@ -45,7 +45,13 @@ async function init() {
   render(data.hours);
 
   const pre = Number(params.get('servicio'));
-  if (state.services.some((s) => s.id === pre)) selectService(pre, false);
+  if (state.services.some((s) => s.id === pre)) {
+    const con = Number(params.get('con'));
+    selectService(pre, !!con);
+    // «Volver a agendar»: la misma persona que te atendió, si sigue haciendo ese servicio.
+    const chip = con && document.querySelector(`#staff-pick [data-staff="${con}"]`);
+    if (chip) chip.click();
+  }
 }
 
 function notFound() {
@@ -317,6 +323,7 @@ function selectTime(time) {
           ? `<p class="hint" style="margin:-6px 0 14px">Pagas en el negocio con: ${state.biz.paymentMethods.map((p) => esc(p.label)).join(', ')}.</p>`
           : ''
       }
+      ${depositNote()}
       <button class="btn btn-block btn-lg" type="submit">Confirmar cita ${ARROW}</button>
       <p class="legal-note">Al confirmar aceptas los <a href="/terminos" target="_blank">términos</a> y la <a href="/privacidad" target="_blank">política de privacidad</a>. El negocio recibirá tu nombre y tu número.</p>
       ${state.biz.paymentMethods.length ? '' : '<p class="hint" style="text-align:center;margin-top:10px">Pagas directamente en el negocio.</p>'}
@@ -389,3 +396,11 @@ function reviewsBlock(b) {
     </section>`;
 }
 
+/** Si el negocio pide seña: cuánto y cómo, antes de confirmar. */
+function depositNote() {
+  const d = state.biz.deposit;
+  const price = state.service?.price;
+  if (!d || !(price > 0)) return '';
+  const amount = Math.round(Math.min(d.type === 'pct' ? (price * d.amount) / 100 : d.amount, price) * 100) / 100;
+  return `<div class="deposit-note">💳 Para apartar tu hora, este negocio pide una <b>seña de ${priceHtml(amount, state.biz)}</b> por Pago Móvil. Al confirmar te mostramos sus datos; el resto lo pagas en el negocio.</div>`;
+}

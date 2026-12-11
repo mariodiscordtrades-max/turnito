@@ -436,3 +436,13 @@ export function forgetCode(code) {
   } catch {}
 }
 
+/** Enlace para volver a agendar lo mismo (negocio, servicio y, si había, la misma persona). */
+export function rebookUrl(a) {
+  const p = new URLSearchParams({ s: a.business.slug });
+  if (a.serviceId) p.set('servicio', a.serviceId);
+  if (a.staffId) p.set('con', a.staffId);
+  return `/negocio?${p}`;
+}
+
+/** Celular venezolano bonito: 04141234567 → 0414-1234567. */
+export const vePhone = (p) => String(p || '').replace(/^(\d{4})(\d{7})$/, '$1-$2');

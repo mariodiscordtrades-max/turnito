@@ -878,3 +878,25 @@ body[data-modo='oscuro'] :is(.stars-off, .star-pick label:not(.on)) { color: #4a
   .stats.stats4 { grid-template-columns: 1fr 1fr; }
   .month-nav { width: 100%; justify-content: space-between; }
 }
+
+/* ── Volver a agendar, seña y recordatorio ── */
+.mc-again { display: block; border-top: 1.5px dashed var(--line); padding: 10px 16px; font-weight: 700; font-size: 0.9rem; color: var(--brand-dark); text-decoration: none; }
+.mc-again:hover { background: var(--brand-soft); border-radius: 0 0 16px 16px; }
+.badge-sena { background: #fff1d6; color: #8a5a00; margin-left: 6px; }
+.deposit-note { background: #fff6e0; border: 1px solid #f3d48a; color: #5c4300; border-radius: 12px; padding: 10px 12px; font-size: 0.88rem; margin: -4px 0 14px; }
+.deposit-card, .remind-card { margin-top: 16px; }
+.deposit-card.is-paid { border-color: var(--ok); }
+.pm-box { border: 1.5px solid var(--line); border-radius: 14px; padding: 4px 12px; margin-bottom: 12px; }
+.pm-row { display: grid; grid-template-columns: 96px 1fr auto; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--line); font-size: 0.92rem; }
+.pm-row:last-child { border-bottom: 0; }
+.pm-row span { color: var(--muted); font-size: 0.82rem; }
+.pm-row b { overflow-wrap: anywhere; }
+.deposit-form label { display: block; font-weight: 650; font-size: 0.88rem; margin-bottom: 6px; }
+.deposit-row { display: flex; gap: 8px; }
+.deposit-row input { flex: 1; min-width: 0; }
+.remind-card { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.remind-card .btn { flex: none; }
+.appt-sena { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 6px; font-size: 0.85rem; }
+.appt-sena .badge { margin: 0; }
+.dep-settings .dep-fields { display: grid; gap: 0 14px; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-top: 12px; }
+.dep-settings .dep-fields[hidden] { display: none; }

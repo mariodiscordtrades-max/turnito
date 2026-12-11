@@ -33,7 +33,8 @@ self.addEventListener('notificationclick', (e) => {
   e.waitUntil(
     (async () => {
       const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-      const panel = wins.find((w) => new URL(w.url).pathname === '/panel');
+      const isPanel = new URL(url).pathname === '/panel';
+      const panel = wins.find((w) => (isPanel ? new URL(w.url).pathname === '/panel' : true));
       if (panel) {
         await panel.focus();
         return panel.navigate(url).catch(() => {});

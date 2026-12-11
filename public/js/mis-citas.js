@@ -1,6 +1,6 @@
 // «Mis citas» del cliente: sin cuenta. Cada cita que agenda (o cuyo enlace abre) queda guardada
 // en este teléfono (localStorage, ver myCodes en common.js) y aquí se leen todas juntas.
-import { $, api, esc, fmtTime, titleDate, avatarHtml, renderNav, myCodes, forgetCode, toast } from './common.js';
+import { $, api, esc, fmtTime, titleDate, avatarHtml, renderNav, myCodes, forgetCode, toast, rebookUrl } from './common.js';
 
 renderNav();
 
@@ -68,10 +68,11 @@ function card(a, i) {
           <div class="mc-biz">${esc(b.name)}</div>
           <div class="mc-when">${esc(titleDate(a.date))} · ${esc(fmtTime(a.start, b))}</div>
           <div class="muted small">${esc(a.serviceName)}${a.staffName ? ` · con ${esc(a.staffName)}` : ''}</div>
-          <div class="mc-foot">${badge}</div>
+          <div class="mc-foot">${badge}${a.canCancel && a.deposit && a.deposit.status !== 'pagado' ? `<span class="badge badge-sena">${a.deposit.status === 'reportado' ? 'Seña enviada' : 'Falta la seña'}</span>` : ''}</div>
         </div>
       </a>
       ${a.canCancel ? '' : `<button type="button" class="mc-forget" data-forget="${esc(a.code)}" aria-label="Quitar de esta lista">Quitar</button>`}
+      ${a.upcoming && a.status === 'confirmada' ? '' : `<a class="mc-again" href="${esc(rebookUrl(a))}">↻ Volver a agendar</a>`}
     </div>`;
 }
 
