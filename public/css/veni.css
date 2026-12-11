@@ -400,3 +400,27 @@ input:focus, select:focus, textarea:focus { border-color: var(--noche); box-shad
 .pub .biz-banner:not(.has-photo)::after { content: ''; position: absolute; inset: 0; background-image: var(--grain); opacity: 0.25; mix-blend-mode: overlay; }
 .pub .biz-head .avatar { box-shadow: 4px 4px 0 var(--noche); border: 2px solid var(--noche); }
 .pub .booking h2, .pub .booking h3 { font-size: 1.35rem; }
+
+/* ── Fluidez ──
+   Cambio de página con un fundido corto (en vez del parpadeo blanco). Navegadores sin soporte lo ignoran. */
+@view-transition { navigation: auto; }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: 0.18s; }
+.tabbar { view-transition-name: tabbar; }
+::view-transition-group(tabbar) { animation: none; }
+
+/* En celulares y en la app: menos efectos caros al desplazar y entradas más rápidas. */
+@media (hover: none), (max-width: 899px) {
+  /* El grano fijo sobre toda la pantalla obliga a mezclar cada cuadro al bajar: fuera. */
+  body::after,
+  .hero-bg .grain,
+  .ps-cover::after,
+  .home .for-biz::after,
+  .pub .biz-banner:not(.has-photo)::after { display: none; }
+  .hero::before, .hero::after { animation: none; }
+  .tabbar { -webkit-backdrop-filter: none; backdrop-filter: none; background: rgba(18, 16, 22, 0.97); }
+  .kicker, .home .features li { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .load-in { animation-duration: 0.35s; animation-delay: calc(var(--d, 0) * 40ms); }
+  .reveal.reveal { transform: translateY(12px); transition-duration: 0.4s; transition-delay: calc(var(--i, 0) * 35ms); }
+  .reveal.from-left, .reveal.from-right { transform: translateY(12px); }
+  .reveal.is-visible { transform: none; }
+}

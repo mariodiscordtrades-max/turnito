@@ -11,7 +11,7 @@
     { key: 'buscar', href: '/', label: 'Buscar' },
     { key: 'negocios', href: '/#resultados', label: 'Negocios' },
     { key: 'citas', href: '/mis-citas', label: 'Mis citas' },
-    { key: 'panel', href: '/panel', label: 'Mi negocio' },
+    { key: 'panel', href: localStorage.getItem('turnito:sesion') ? '/panel' : '/entrar', label: 'Mi negocio' },
   ];
 
   const path = location.pathname;
@@ -25,6 +25,24 @@
   ).join('');
   document.body.append(bar);
   document.body.classList.add('has-tabbar');
+
+  // Las otras pestañas se descargan de antemano (cuando el teléfono está libre, y al tocar), así abren al instante.
+  const fetched = new Set([path]);
+  const prefetch = (href) => {
+    const url = href.split('#')[0] || '/';
+    if (fetched.has(url)) return;
+    fetched.add(url);
+    const l = document.createElement('link');
+    l.rel = 'prefetch';
+    l.href = url;
+    document.head.append(l);
+  };
+  bar.addEventListener('pointerdown', (e) => {
+    const a = e.target.closest('a');
+    if (a) prefetch(a.getAttribute('href'));
+  }, { passive: true });
+  const idle = window.requestIdleCallback || ((f) => setTimeout(f, 1500));
+  addEventListener('load', () => idle(() => ITEMS.forEach((i) => prefetch(i.href))), { once: true });
 
   const setActive = (key) => {
     for (const a of bar.querySelectorAll('a')) {
@@ -56,8 +74,6 @@
         list()?.scrollIntoView({ behavior: 'smooth', block: 'start' });
       } else {
         scrollTo({ top: 0, behavior: 'smooth' });
-        const q = document.querySelector('#search [name="q"]');
-        if (q) setTimeout(() => q.focus({ preventScroll: true }), 350);
       }
     });
   }

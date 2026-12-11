@@ -10,7 +10,11 @@ const STATUS_LABEL = { confirmada: 'Confirmada', completada: 'Atendida', cancela
 
 async function init() {
   const [me, config] = await Promise.all([api('/api/me'), api('/api/config')]);
-  if (!me.user) return location.replace('/entrar');
+  if (!me.user) {
+    localStorage.removeItem('turnito:sesion');
+    return location.replace('/entrar');
+  }
+  localStorage.setItem('turnito:sesion', '1');
   state.user = me.user;
   state.biz = me.business;
   state.config = config;
@@ -20,6 +24,7 @@ async function init() {
   $('#logout').onclick = async () => {
     try {
       await api('/api/auth/logout', { method: 'POST' });
+      localStorage.removeItem('turnito:sesion');
       location.href = '/';
     } catch (err) {
       toast(`No se pudo cerrar sesión: ${err.message}`, 'err');

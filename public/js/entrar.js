@@ -2,6 +2,7 @@ import { $, $$, api, esc, renderNav, params, busy } from './common.js';
 
 const me = await renderNav();
 if (me.user) location.replace('/panel');
+else localStorage.removeItem('turnito:sesion');
 
 const form = $('#auth-form');
 const LABELS = { login: 'Entrar', register: 'Crear cuenta', forgot: 'Enviarme el enlace' };
