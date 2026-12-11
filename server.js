@@ -13,7 +13,7 @@ import { getRates, RATE_MODES } from './lib/rates.js';
 import { freeTimes, whoCanTake, pickStaff, dayClosed, blocksOn, parseServiceIds } from './lib/avail.js';
 import { pushEnabled, pushPublicKey, cleanSubscription, notifyBusiness, nativePushEnabled, cleanFcmToken, FCM_PREFIX } from './lib/push.js';
 import { negocioPage, ESTILOS, styleOf } from './lib/pages.js';
-import { waitUntil } from '@vercel/functions';
+import { waitUntil, addCacheTag, dangerouslyDeleteByTag } from '@vercel/functions';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -64,6 +64,7 @@ app.get('/negocio', async (req, res) => {
     try {
       const { query } = await db();
       const b = await one(query, 'SELECT * FROM businesses WHERE slug = $1', [slug]);
+      if (b) addCacheTag(bizTag(b.owner_id)).catch(() => {});
       if (b) meta = pageMeta(b, await one(query, 'SELECT MIN(price) AS p FROM services WHERE business_id = $1 AND active = 1 AND deleted = 0', [b.id]));
     } catch (err) {
       console.error('Vista previa del negocio:', err); // la página igual se muestra, con textos generales
@@ -145,6 +146,24 @@ app.use('/api', async (req, res, next) => {
   } catch (err) {
     console.error('Tasas:', err.message);
   }
+  next();
+});
+
+/**
+ * La página pública de cada negocio queda en el CDN unos segundos (ver publicCache). Cuando el dueño cambia
+ * algo desde el panel (estilo, datos, fotos, servicios…) se borra al momento esa copia, para que vea el cambio
+ * al abrir su página en vez de la versión anterior.
+ */
+const bizTag = (ownerId) => `negocio-${ownerId}`;
+app.use('/api/my', (req, res, next) => {
+  if (req.method === 'GET') return next();
+  const send = res.json.bind(res);
+  res.json = (body) => {
+    if (res.statusCode < 400 && req.user) {
+      waitUntil(dangerouslyDeleteByTag(bizTag(req.user.id)).catch((err) => console.error('Caché:', err.message)));
+    }
+    return send(body);
+  };
   next();
 });
 
@@ -601,6 +620,7 @@ app.get('/api/businesses/:slug', async (req, res) => {
     activeStaff(req.q, b.id),
   ]);
   publicCache(res, 30, 300);
+  addCacheTag(bizTag(b.owner_id)).catch(() => {});
   res.json({
     business: publicBusiness(b),
     services: services.map(publicService),

@@ -13,6 +13,7 @@ body.pub[data-estilo] {
   --on-accent: #fff; --card: #fff;
   --brand: var(--fuego); --mango: var(--fuego); --plum: var(--noche); --plum-2: var(--noche-3); --night: var(--noche);
   --bg: var(--crema); --parchita: var(--oro); --line-strong: var(--noche);
+  --hard: 4px 4px 0 var(--noche); --hard-lg: 7px 7px 0 var(--noche);
 }
 
 /* ---------- Claros ---------- */
@@ -144,3 +145,9 @@ body.pub[data-estilo='negro'] .btn:not(.btn-ghost):not(.btn-light) {
   --btn-glow: rgba(211, 47, 47, 0.45); --btn-edge: #5c1414; color: #fff;
 }
 body.pub[data-estilo='negro'] .btn:disabled { opacity: 0.45; }
+
+/* Servicio elegido en los claros: fondo oscuro del estilo, así que los textos van claros (también «Agendar»). */
+body.pub[data-estilo]:not([data-estilo='negro']):not([data-estilo='dorado']) .svc.on .svc-right .small { color: #fff !important; }
+body.pub[data-estilo]:not([data-estilo='negro']):not([data-estilo='dorado']) .svc.on :is(.muted, .bs) { color: rgba(255, 255, 255, 0.72); }
+/* Plateado: el acento gris no se lee sobre el grafito; las iniciales van claras. */
+body.pub[data-estilo='plateado'] .avatar:not(.has-photo) { color: #eceef1; }

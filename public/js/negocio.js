@@ -33,6 +33,9 @@ async function init() {
     return notFound();
   }
   state.biz = data.business;
+  // El estilo también viene aquí: así se aplica aunque el HTML de la página sea una copia anterior.
+  if (state.biz.style) document.body.dataset.estilo = state.biz.style;
+  else delete document.body.dataset.estilo;
   state.services = data.services;
   state.gallery = data.gallery ?? [];
   state.staff = data.staff ?? [];
