@@ -36,6 +36,13 @@ async function init() {
   watchNewBookings();
 }
 
+/** Servicios del negocio. Si ya hay una petición en camino se reutiliza (al abrir el panel se piden a la vez). */
+let servicesReq = null;
+function myServices() {
+  servicesReq ??= api('/api/my/services').finally(() => (servicesReq = null));
+  return servicesReq;
+}
+
 /** Equipo activo (vacío = el negocio no usa profesionales). */
 async function loadStaff() {
   try {
@@ -367,7 +374,7 @@ function renderShell() {
 }
 
 async function checkServices() {
-  const { services } = await api('/api/my/services');
+  const { services } = await myServices();
   $('#no-svc').innerHTML = services.some((s) => s.active)
     ? ''
     : '<div class="banner"><b>Tu página aún no recibe reservas.</b> Agrega al menos un servicio activo en la pestaña Servicios.</div>';
@@ -444,7 +451,7 @@ async function renderAgenda(el, ticket) {
   const [{ appointments: all, blocks: allBlocks = [] }, { days }, { services }] = await Promise.all([
     api(`/api/my/appointments?date=${state.date}`),
     api(`/api/my/appointments/summary?from=${mondayOf(state.date)}&days=7`),
-    api('/api/my/services'),
+    myServices(),
   ]);
   if (stale(ticket)) return;
   state.activeServices = services.filter((s) => s.active);
@@ -1370,7 +1377,7 @@ function serviceRow(s) {
 }
 
 async function renderServices(el, ticket) {
-  const { services } = await api('/api/my/services');
+  const { services } = await myServices();
   if (stale(ticket)) return;
   el.innerHTML = `
     <p class="muted">Lo que tus clientes pueden reservar. La duración define cuánto tiempo se bloquea en tu agenda.</p>
@@ -1594,7 +1601,7 @@ function staffRow(x, services) {
 }
 
 async function renderTeam(el, ticket) {
-  const [{ staff }, { services }] = await Promise.all([api('/api/my/staff'), api('/api/my/services')]);
+  const [{ staff }, { services }] = await Promise.all([api('/api/my/staff'), myServices()]);
   if (stale(ticket)) return;
   state.staff = staff;
   const b = state.biz;
@@ -1744,14 +1751,24 @@ async function enablePush() {
   toast('¡Listo! Te avisaremos en este dispositivo cuando alguien reserve.');
 }
 
-/** Con el panel abierto: revisa cada minuto si entraron citas desde la web y avisa en pantalla. */
+/**
+ * Con el panel abierto: revisa si entraron citas desde la web y avisa en pantalla.
+ * Cada minuto mientras el dueño lo usa; si lleva 10 minutos sin tocarlo, cada 10 minutos. Así la base
+ * de datos (plan gratuito, se duerme tras 5 minutos sin consultas) puede dormir aunque el panel quede
+ * abierto todo el día. Al volver a la pestaña o tocar la pantalla revisa enseguida.
+ */
 async function watchNewBookings() {
   let cursor = null; // id más alto visto
   const seen = new Set();
   let busy = false;
+  let lastUse = Date.now();
+  let lastCheck = 0;
+  const ACTIVE = 60 * 1000;
+  const IDLE = 10 * 60 * 1000;
   const check = async () => {
     if (document.visibilityState !== 'visible' || busy) return;
     busy = true;
+    lastCheck = Date.now();
     try {
       if (cursor === null) {
         const r = await api('/api/my/appointments/new');
@@ -1787,8 +1804,22 @@ async function watchNewBookings() {
     }
   };
   await check();
-  setInterval(check, 60 * 1000);
-  document.addEventListener('visibilitychange', check);
+  setInterval(() => {
+    const every = Date.now() - lastUse < IDLE ? ACTIVE : IDLE;
+    if (Date.now() - lastCheck >= every - 1000) check();
+  }, ACTIVE);
+  // Al volver al panel tras un rato quieto, revisa ya (sin esperar al próximo turno).
+  const used = () => {
+    const wasIdle = Date.now() - lastUse >= IDLE;
+    lastUse = Date.now();
+    if (wasIdle && Date.now() - lastCheck >= ACTIVE) check();
+  };
+  for (const ev of ['pointerdown', 'keydown', 'scroll', 'focus']) addEventListener(ev, used, { passive: true, capture: true });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState !== 'visible') return;
+    lastUse = Date.now();
+    if (Date.now() - lastCheck >= ACTIVE / 2) check();
+  });
 }
 
 // ---------- Fotos ----------

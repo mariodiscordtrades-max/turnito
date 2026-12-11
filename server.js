@@ -91,8 +91,14 @@ function pageMeta(b, cheapest) {
     url: `${APP_URL}/negocio?s=${encodeURIComponent(b.slug)}`,
   };
 }
-// En local servimos /public; en Vercel lo sirve su CDN directamente.
-app.use(express.static(path.join(__dirname, 'public'), { extensions: ['html'] }));
+// En local servimos /public; en Vercel lo sirve su CDN directamente, salvo la portada "/", que pasa por
+// aquí: s-maxage la deja guardada en el CDN (Vercel lo vacía en cada despliegue), así no gasta funciones.
+app.use(express.static(path.join(__dirname, 'public'), {
+  extensions: ['html'],
+  setHeaders(res, file) {
+    if (file.endsWith('.html')) res.set('Cache-Control', 'public, max-age=0, s-maxage=86400, stale-while-revalidate=604800');
+  },
+}));
 // Fotos subidas en local (en Vercel se sirven desde Vercel Blob). Nombres únicos: caché larga.
 app.use('/uploads', express.static(uploadsDir, { maxAge: '365d', immutable: true, fallthrough: false }));
 
@@ -141,11 +147,21 @@ app.use('/api', async (req, res, next) => {
   next();
 });
 
-// Que las respuestas de la API nunca se guarden en caché (contienen datos que cambian).
+// Por defecto las respuestas de la API no se guardan en caché (datos de cada usuario o que cambian).
 app.use('/api', (req, res, next) => {
   res.set('Cache-Control', 'no-store');
   next();
 });
+
+/**
+ * Respuesta pública e igual para todos: el CDN de Vercel la guarda `seconds` segundos y luego, durante
+ * `stale` segundos más, la sigue entregando mientras la renueva por detrás. Así cien visitas a la misma
+ * página cuestan una sola llamada a la base de datos. Solo se usa en respuestas correctas (los errores
+ * salen antes y quedan sin caché). El navegador no guarda nada (max-age=0): siempre pregunta al CDN.
+ */
+function publicCache(res, seconds, stale) {
+  res.set('Cache-Control', `public, max-age=0, s-maxage=${seconds}, stale-while-revalidate=${stale}`);
+}
 
 // ---------- Utilidades ----------
 
@@ -524,6 +540,7 @@ function appointmentView(a, biz) {
 // ---------- Rutas públicas ----------
 
 app.get('/api/config', (req, res) => {
+  publicCache(res, 3600, 86400);
   res.json({
     countries: COUNTRIES,
     categories: CATEGORIES,
@@ -539,6 +556,7 @@ app.get('/api/config', (req, res) => {
 
 // Tasas oficiales del BCV de hoy (para elegir la tasa automática en el panel).
 app.get('/api/rates', (req, res) => {
+  if (liveRates) publicCache(res, 300, 3600);
   res.json({
     usd: liveRates?.usd.rate ?? null,
     eur: liveRates?.eur.rate ?? null,
@@ -566,6 +584,7 @@ app.get('/api/businesses', async (req, res) => {
     [q, like(q), city, like(city), category],
   );
 
+  publicCache(res, 60, 600);
   res.json({ businesses: rows.map((b) => ({ ...publicBusiness(b), minPrice: b.min_price })) });
 });
 
@@ -577,6 +596,7 @@ app.get('/api/businesses/:slug', async (req, res) => {
     req.q('SELECT * FROM gallery WHERE business_id = $1 ORDER BY position, id', [b.id]),
     activeStaff(req.q, b.id),
   ]);
+  publicCache(res, 30, 300);
   res.json({
     business: publicBusiness(b),
     services: services.map(publicService),
@@ -599,6 +619,7 @@ app.get('/api/businesses/:slug/days', async (req, res) => {
     const free = freeTimes(dayOf(date), { duration: svc.duration_min, serviceId: svc.id, staffId, earliest, step: STEP_MIN }).length;
     days.push({ date, free });
   }
+  publicCache(res, 20, 60); // al reservar siempre se vuelve a comprobar que la hora siga libre
   res.json({ days });
 });
 
@@ -606,7 +627,9 @@ app.get('/api/businesses/:slug/slots', async (req, res) => {
   const b = await getBusinessBySlug(req.q, req.params.slug);
   const svc = await getActiveService(req.q, b.id, req.query.service);
   if (!isDate(req.query.date)) fail(400, 'Fecha no válida');
-  res.json({ slots: await freeSlots(req.q, b, svc, req.query.date, { staffId: toId(req.query.staff) || null }) });
+  const slots = await freeSlots(req.q, b, svc, req.query.date, { staffId: toId(req.query.staff) || null });
+  publicCache(res, 10, 30); // corto: al reservar se comprueba de nuevo que la hora siga libre
+  res.json({ slots });
 });
 
 app.post('/api/businesses/:slug/appointments', async (req, res) => {
