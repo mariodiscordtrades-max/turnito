@@ -13,7 +13,7 @@ import { getRates, RATE_MODES } from './lib/rates.js';
 import { freeTimes, whoCanTake, pickStaff, dayClosed, blocksOn, parseServiceIds } from './lib/avail.js';
 import { pushEnabled, pushPublicKey, cleanSubscription, notifyBusiness, nativePushEnabled, cleanFcmToken, FCM_PREFIX } from './lib/push.js';
 import { negocioPage, ESTILOS, styleOf } from './lib/pages.js';
-import { waitUntil, addCacheTag, dangerouslyDeleteByTag } from '@vercel/functions';
+import { waitUntil, dangerouslyDeleteByTag } from '@vercel/functions';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -64,7 +64,7 @@ app.get('/negocio', async (req, res) => {
     try {
       const { query } = await db();
       const b = await one(query, 'SELECT * FROM businesses WHERE slug = $1', [slug]);
-      if (b) tagCache(bizTag(b.owner_id));
+      if (b) res.set('Vercel-Cache-Tag', bizTag(b.owner_id));
       if (b) meta = pageMeta(b, await one(query, 'SELECT MIN(price) AS p FROM services WHERE business_id = $1 AND active = 1 AND deleted = 0', [b.id]));
     } catch (err) {
       console.error('Vista previa del negocio:', err); // la página igual se muestra, con textos generales
@@ -155,15 +155,14 @@ app.use('/api', async (req, res, next) => {
  * al abrir su página en vez de la versión anterior.
  */
 const bizTag = (ownerId) => `negocio-${ownerId}`;
-// Nunca deben romper la respuesta: según el entorno devuelven una promesa, otra cosa o fallan al llamarlas.
-function tagCache(tag) {
-  Promise.resolve()
-    .then(() => addCacheTag(tag))
-    .catch((err) => console.error('Etiqueta de caché:', err?.message));
-}
+// Nunca debe romper la respuesta. Si Vercel no ofrece el borrado, queda anotado en los registros.
 const purgeCache = (tag) =>
   Promise.resolve()
-    .then(() => dangerouslyDeleteByTag(tag))
+    .then(() => {
+      if (process.env.VERCEL && !globalThis[Symbol.for('@vercel/request-context')]?.get?.()?.purge) console.error('Caché: Vercel no ofrece el borrado por etiqueta aquí');
+      return dangerouslyDeleteByTag(tag);
+    })
+    .then(() => process.env.VERCEL && console.log(`Caché: copia de ${tag} borrada`))
     .catch((err) => console.error('Caché:', err?.message));
 app.use('/api/my', (req, res, next) => {
   if (req.method === 'GET') return next();
@@ -632,7 +631,7 @@ app.get('/api/businesses/:slug', async (req, res) => {
     activeStaff(req.q, b.id),
   ]);
   publicCache(res, 30, 300);
-  tagCache(bizTag(b.owner_id));
+  res.set('Vercel-Cache-Tag', bizTag(b.owner_id));
   res.json({
     business: publicBusiness(b),
     services: services.map(publicService),

@@ -28,7 +28,9 @@ async function init() {
   if (!slug) return notFound();
   let data;
   try {
-    data = await api(`/api/businesses/${encodeURIComponent(slug)}`);
+    // ?v=… (lo pone el panel al abrir tu propia página): pide una versión recién hecha, sin la copia del CDN.
+    const fresh = params.get('v') ? `?v=${encodeURIComponent(params.get('v').slice(0, 20))}` : '';
+    data = await api(`/api/businesses/${encodeURIComponent(slug)}${fresh}`);
   } catch {
     return notFound();
   }

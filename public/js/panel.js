@@ -54,6 +54,16 @@ async function loadStaff() {
 const activeStaff = () => state.staff.filter((s) => s.active);
 const staffDoes = (s, serviceId) => !s.serviceIds || s.serviceIds.includes(Number(serviceId));
 
+// Al abrir tu propia página desde el panel se pide una versión nueva (?v=…), así ves al momento lo que acabas
+// de cambiar aunque el CDN tenga guardada la anterior. Los enlaces para compartir no cambian.
+document.addEventListener('click', (e) => {
+  const a = e.target.closest?.('a[href*="/negocio?s="]');
+  if (!a) return;
+  const url = new URL(a.href, location.href);
+  url.searchParams.set('v', Date.now().toString(36));
+  a.href = url.toString();
+});
+
 // ---------- Primer paso: crear el negocio ----------
 
 function renderSetup() {
