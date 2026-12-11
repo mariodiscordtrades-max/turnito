@@ -365,3 +365,17 @@ export async function renderNav() {
   }
   return me;
 }
+
+/**
+ * Pone en la página los colores que eligió el negocio. style: "" (Vení claro), "rojo", "rojo-oscuro"…
+ * (ver lib/pages.js). Igual que el servidor: Vení con fondo claro no lleva atributos.
+ */
+export function applyStyle(style = '') {
+  const dark = style.endsWith('-oscuro');
+  const color = (dark ? style.slice(0, -'-oscuro'.length) : style) || 'veni';
+  const body = document.body;
+  if (color === 'veni' && !dark) delete body.dataset.estilo;
+  else body.dataset.estilo = color;
+  if (dark) body.dataset.modo = 'oscuro';
+  else delete body.dataset.modo;
+}

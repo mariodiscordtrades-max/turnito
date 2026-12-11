@@ -1,6 +1,8 @@
 /*
- * Estilos que cada negocio elige para su página pública: <body class="pub" data-estilo="...">.
- * Sin data-estilo se ve con los colores de Vení. La lista y sus nombres están en lib/pages.js (ESTILOS).
+ * Estilos que cada negocio elige para su página pública: un color y un fondo claro u oscuro.
+ *   <body class="pub" data-estilo="rojo">                    rojo con fondo claro
+ *   <body class="pub" data-estilo="rojo" data-modo="oscuro">  rojo con fondo oscuro
+ * Sin atributos se ve con los colores de Vení (fondo claro). La lista de colores está en lib/pages.js (COLORES).
  *
  * Cada estilo cambia los colores base de veni.css:
  *   --noche = bordes, sombras y fondos oscuros · --fuego = color de acento (botones, hora elegida)
@@ -16,31 +18,15 @@ body.pub[data-estilo] {
   --hard: 4px 4px 0 var(--noche); --hard-lg: 7px 7px 0 var(--noche);
 }
 
-/* ---------- Claros ---------- */
+/* ================= Fondo claro ================= */
 
-body.pub[data-estilo='plateado'] {
-  --noche: #2a2e35; --noche-2: #3a3f48; --noche-3: #4b515b;
-  --fuego: #6b7480; --fuego-2: #8c95a1; --brand-dark: #4f5762; --brand-soft: #e3e6ea;
-  --oro: #eceef1; --crema: #f4f5f7; --arena: #f7f8f9; --sand-1: #e8eaee; --sand-2: #dde1e6;
-  --line: #d6dae0; --ink: #1d2026; --ink-2: #3c414a; --muted: #6c7380; --plum-soft: #e6e9ed;
-  --est-cover: linear-gradient(135deg, #f7f8fa, #c9ced6 55%, #8f98a4);
+body.pub[data-estilo='rojo'] {
+  --noche: #2a0d0d; --noche-2: #3d1414; --noche-3: #521b1b;
+  --fuego: #c62828; --fuego-2: #e04848; --brand-dark: #9e1c1c; --brand-soft: #fbe0de;
+  --oro: #fbf1f0; --crema: #fdf6f5; --arena: #fdf7f6; --sand-1: #f6e4e2; --sand-2: #efd5d2;
+  --line: #ecd2cf; --ink: #2a0d0d; --ink-2: #4e2a2a; --muted: #85605e; --plum-soft: #f6e3e1;
+  --est-cover: linear-gradient(135deg, #fbe0de, #e98b85 55%, #c62828);
 }
-
-body.pub[data-estilo='blanco'] {
-  --noche: #111; --noche-2: #222; --noche-3: #333;
-  --fuego: #111; --fuego-2: #333; --brand-dark: #000; --brand-soft: #efefef;
-  --oro: #fff; --crema: #fff; --arena: #fff; --sand-1: #f6f6f7; --sand-2: #ececee;
-  --line: #e4e4e7; --ink: #111; --ink-2: #3a3a3d; --muted: #6e6e73; --plum-soft: #f1f1f3;
-  --hard: 0 2px 10px rgba(0, 0, 0, 0.06); --hard-lg: 0 12px 32px -14px rgba(0, 0, 0, 0.22);
-  --est-cover: linear-gradient(135deg, #ffffff, #eeeef0 60%, #d9d9dd);
-}
-/* Blanco: líneas finas en lugar de bordes gruesos. */
-body.pub[data-estilo='blanco'] :is(.card, .svc, .slot, .day, .summary, .biz-banner, .biz-head .avatar) { border-width: 1px; border-color: #e4e4e7; }
-body.pub[data-estilo='blanco'] :is(.svc, .slot, .day) { box-shadow: none; }
-body.pub[data-estilo='blanco'] .card, body.pub[data-estilo='blanco'] .biz-banner { box-shadow: var(--hard-lg); }
-body.pub[data-estilo='blanco'] :is(.slot.on, .day.on) { box-shadow: none; border-color: #111; }
-body.pub[data-estilo='blanco'] .svc.on { box-shadow: 0 0 0 2px #111; }
-body.pub[data-estilo='blanco'] .tab.on { box-shadow: none; background: #fff; color: #111; }
 
 body.pub[data-estilo='verde'] {
   --noche: #0f2e1f; --noche-2: #17402c; --noche-3: #1f5239;
@@ -58,14 +44,6 @@ body.pub[data-estilo='azul'] {
   --est-cover: linear-gradient(135deg, #dde8fd, #86a9f2 55%, #2563eb);
 }
 
-body.pub[data-estilo='rojo'] {
-  --noche: #2a0d0d; --noche-2: #3d1414; --noche-3: #521b1b;
-  --fuego: #c62828; --fuego-2: #e04848; --brand-dark: #9e1c1c; --brand-soft: #fbe0de;
-  --oro: #fbf1f0; --crema: #fdf6f5; --arena: #fdf7f6; --sand-1: #f6e4e2; --sand-2: #efd5d2;
-  --line: #ecd2cf; --ink: #2a0d0d; --ink-2: #4e2a2a; --muted: #85605e; --plum-soft: #f6e3e1;
-  --est-cover: linear-gradient(135deg, #fbe0de, #e98b85 55%, #c62828);
-}
-
 body.pub[data-estilo='rosado'] {
   --noche: #3a1026; --noche-2: #4f1734; --noche-3: #662043;
   --fuego: #e0457b; --fuego-2: #ef6f9b; --brand-dark: #b92f60; --brand-soft: #fce1eb;
@@ -74,55 +52,106 @@ body.pub[data-estilo='rosado'] {
   --est-cover: linear-gradient(135deg, #fce1eb, #f29abb 55%, #e0457b);
 }
 
-/* ---------- Oscuros ---------- */
+body.pub[data-estilo='oro'] {
+  --noche: #1c1710; --noche-2: #2a2318; --noche-3: #3a3122;
+  --fuego: #b8892b; --fuego-2: #d4a645; --brand-dark: #8f6a1f; --brand-soft: #f5ead2;
+  --oro: #faf6ec; --crema: #fcf9f2; --arena: #fdfbf6; --sand-1: #f3ecdc; --sand-2: #ebe1ca;
+  --line: #e6dcc6; --ink: #1c1710; --ink-2: #3f3626; --muted: #7c6f57; --plum-soft: #f2ead8;
+  --est-cover: linear-gradient(135deg, #f5ead2, #e0c27e 55%, #b8892b);
+}
 
-body.pub:is([data-estilo='negro'], [data-estilo='dorado']) {
+body.pub[data-estilo='plateado'] {
+  --noche: #2a2e35; --noche-2: #3a3f48; --noche-3: #4b515b;
+  --fuego: #6b7480; --fuego-2: #8c95a1; --brand-dark: #4f5762; --brand-soft: #e3e6ea;
+  --oro: #eceef1; --crema: #f4f5f7; --arena: #f7f8f9; --sand-1: #e8eaee; --sand-2: #dde1e6;
+  --line: #d6dae0; --ink: #1d2026; --ink-2: #3c414a; --muted: #6c7380; --plum-soft: #e6e9ed;
+  --est-cover: linear-gradient(135deg, #f7f8fa, #c9ced6 55%, #8f98a4);
+}
+
+body.pub[data-estilo='neutro'] {
+  --noche: #111; --noche-2: #222; --noche-3: #333;
+  --fuego: #111; --fuego-2: #333; --brand-dark: #000; --brand-soft: #efefef;
+  --oro: #fff; --crema: #fff; --arena: #fff; --sand-1: #f6f6f7; --sand-2: #ececee;
+  --line: #e4e4e7; --ink: #111; --ink-2: #3a3a3d; --muted: #6e6e73; --plum-soft: #f1f1f3;
+  --hard: 0 2px 10px rgba(0, 0, 0, 0.06); --hard-lg: 0 12px 32px -14px rgba(0, 0, 0, 0.22);
+  --est-cover: linear-gradient(135deg, #ffffff, #eeeef0 60%, #d9d9dd);
+}
+/* Blanco y negro con fondo claro: líneas finas en lugar de bordes gruesos. */
+body.pub[data-estilo='neutro']:not([data-modo='oscuro']) :is(.card, .svc, .slot, .day, .summary, .biz-banner, .biz-head .avatar) { border-width: 1px; border-color: #e4e4e7; }
+body.pub[data-estilo='neutro']:not([data-modo='oscuro']) :is(.svc, .slot, .day) { box-shadow: none; }
+body.pub[data-estilo='neutro']:not([data-modo='oscuro']) :is(.card, .biz-banner) { box-shadow: var(--hard-lg); }
+body.pub[data-estilo='neutro']:not([data-modo='oscuro']) :is(.slot.on, .day.on) { box-shadow: none; border-color: #111; }
+body.pub[data-estilo='neutro']:not([data-modo='oscuro']) .svc.on { box-shadow: 0 0 0 2px #111; }
+body.pub[data-estilo='neutro']:not([data-modo='oscuro']) .tab.on { box-shadow: none; background: #fff; color: #111; }
+body.pub[data-estilo='neutro']:not([data-modo='oscuro']) .avatar:not(.has-photo) { background: #111 !important; color: #fff; }
+
+/* Servicio elegido con fondo claro: va sobre el tono oscuro del estilo, así que sus textos son claros. */
+body.pub[data-estilo]:not([data-modo='oscuro']) .svc.on .svc-right .small { color: #fff !important; }
+body.pub[data-estilo]:not([data-modo='oscuro']) .svc.on :is(.muted, .bs) { color: rgba(255, 255, 255, 0.72); }
+/* Plateado: el acento gris no se lee sobre el grafito; las iniciales van claras. */
+body.pub[data-estilo='plateado']:not([data-modo='oscuro']) .avatar:not(.has-photo) { color: #eceef1; }
+
+/* ================= Fondo oscuro ================= */
+
+/* Base de todos: fondo casi negro, superficies grises y textos claros. El acento lo pone cada color (abajo). */
+body.pub[data-modo='oscuro'] {
   color-scheme: dark;
   --noche: #000; --noche-2: #1c1c1f; --noche-3: #2a2a2e;
   --oro: #0b0b0c; --crema: #0b0b0c; --bg: #0b0b0c; --arena: #141416; --card: #161618;
   --sand-1: #1c1c1f; --sand-2: #242428;
   --line: #2e2e33; --line-strong: #3d3d43; --ink: #f2f2f2; --ink-2: #c9c9ce; --muted: #8e8e96; --plum-soft: #1f1f23;
-  --fuego: #f2f2f2; --fuego-2: #fff; --brand-dark: #d0d0d0; --brand-soft: #26262a; --on-accent: #0b0b0c;
+  --brand-soft: color-mix(in srgb, var(--fuego) 18%, #0b0b0c);
   --ok: #3ccf9b; --ok-soft: #10302a;
   --hard: 4px 4px 0 #000; --hard-lg: 7px 7px 0 #000;
-  --est-cover: linear-gradient(135deg, #2a2a2e, #0b0b0c);
+  --est-cover: linear-gradient(135deg, color-mix(in srgb, var(--fuego) 38%, #0b0b0c), #0b0b0c 75%);
   background: var(--bg); color: var(--ink);
 }
-body.pub[data-estilo='dorado'] {
-  --noche: #000; --oro: #17130c; --crema: #17130c; --bg: #17130c; --arena: #1f1a11; --card: #221c13;
+body.pub[data-modo='oscuro'][data-estilo='veni'] { --fuego: #ff4f2b; --fuego-2: #ff7a45; --brand-dark: #cf3314; --on-accent: #fff; }
+body.pub[data-modo='oscuro'][data-estilo='rojo'] { --fuego: #e53935; --fuego-2: #ef5350; --brand-dark: #b71c1c; --on-accent: #fff; }
+body.pub[data-modo='oscuro'][data-estilo='verde'] { --fuego: #2fae63; --fuego-2: #43c477; --brand-dark: #1f8a4c; --on-accent: #06140c; }
+body.pub[data-modo='oscuro'][data-estilo='azul'] { --fuego: #4f86f7; --fuego-2: #6d9bfa; --brand-dark: #2563eb; --on-accent: #fff; }
+body.pub[data-modo='oscuro'][data-estilo='rosado'] { --fuego: #ef6f9b; --fuego-2: #f48db1; --brand-dark: #e0457b; --on-accent: #fff; }
+body.pub[data-modo='oscuro'][data-estilo='plateado'] { --fuego: #b8c0ca; --fuego-2: #d0d6dd; --brand-dark: #8c95a1; --on-accent: #111; }
+body.pub[data-modo='oscuro'][data-estilo='neutro'] {
+  --fuego: #f2f2f2; --fuego-2: #fff; --brand-dark: #d0d0d0; --on-accent: #0b0b0c;
+  --est-cover: linear-gradient(135deg, #2a2a2e, #0b0b0c);
+}
+/* Dorado: además del acento, el fondo es negro cálido. */
+body.pub[data-modo='oscuro'][data-estilo='oro'] {
+  --oro: #17130c; --crema: #17130c; --bg: #17130c; --arena: #1f1a11; --card: #221c13;
   --sand-1: #2a2318; --sand-2: #332a1d; --line: #3a3122; --line-strong: #4d412d;
   --ink: #f6eedd; --ink-2: #d9ccb1; --muted: #a8987a; --plum-soft: #2a2318;
-  --fuego: #d4a645; --fuego-2: #e6bf68; --brand-dark: #b08530; --brand-soft: #3a2f1a; --on-accent: #17130c;
-  --est-cover: linear-gradient(135deg, #3a2f1a, #17130c 60%), #17130c;
+  --fuego: #d4a645; --fuego-2: #e6bf68; --brand-dark: #b08530; --on-accent: #17130c;
+  --est-cover: linear-gradient(135deg, #3a2f1a, #17130c 60%);
 }
-/* En los oscuros los bordes son finos y claros, y las superficies grises en vez de blancas. */
-body.pub:is([data-estilo='negro'], [data-estilo='dorado']) :is(.card, .svc, .slot, .day, .summary, .biz-banner, .biz-head .avatar, .chip, .pay-chip, .staff-pick label, input, select, textarea, .phone-input, .btn-ghost, .hours-table, .empty) {
+
+/* Con fondo oscuro los bordes son finos y claros, y las superficies grises en vez de blancas. */
+body.pub[data-modo='oscuro'] :is(.card, .svc, .slot, .day, .summary, .biz-banner, .biz-head .avatar, .chip, .pay-chip, .staff-pick label, input, select, textarea, .phone-input, .btn-ghost, .hours-table, .empty) {
   background-color: var(--card); color: var(--ink); border-color: var(--line-strong);
 }
-body.pub:is([data-estilo='negro'], [data-estilo='dorado']) :is(.svc, .slot, .day) { box-shadow: none; }
-body.pub:is([data-estilo='negro'], [data-estilo='dorado']) .svc:hover { box-shadow: 0 0 0 1px var(--fuego); }
-body.pub:is([data-estilo='negro'], [data-estilo='dorado']) .svc.on { background: var(--sand-2); color: var(--ink); box-shadow: 0 0 0 2px var(--fuego); }
-body.pub:is([data-estilo='negro'], [data-estilo='dorado']) .svc.on :is(.muted, .bs) { color: var(--ink-2); }
-body.pub:is([data-estilo='negro'], [data-estilo='dorado']) :is(.slot.on, .day.on) { background: var(--fuego); color: var(--on-accent); border-color: var(--fuego); box-shadow: none; }
-body.pub:is([data-estilo='negro'], [data-estilo='dorado']) .pill { background: var(--sand-2); color: var(--ink); }
-body.pub:is([data-estilo='negro'], [data-estilo='dorado']) .tabs { background: var(--sand-1); }
-body.pub:is([data-estilo='negro'], [data-estilo='dorado']) .tab.on { box-shadow: none; }
-body.pub:is([data-estilo='negro'], [data-estilo='dorado']) .top { background: rgba(11, 11, 12, 0.92); border-bottom-color: var(--line); }
-body.pub[data-estilo='dorado'] .top { background: rgba(23, 19, 12, 0.92); }
-body.pub:is([data-estilo='negro'], [data-estilo='dorado']) :is(.logo, .top .link, .foot) { color: var(--ink); }
-body.pub:is([data-estilo='negro'], [data-estilo='dorado']) .day:disabled { opacity: 0.4; }
-body.pub:is([data-estilo='negro'], [data-estilo='dorado']) .skel { background: linear-gradient(90deg, #1c1c1f 0, #26262a 160px, #1c1c1f 320px); background-size: 960px 100%; }
+body.pub[data-modo='oscuro'] :is(.svc, .slot, .day) { box-shadow: none; }
+body.pub[data-modo='oscuro'] .svc:hover { box-shadow: 0 0 0 1px var(--fuego); }
+body.pub[data-modo='oscuro'] .svc.on { background: var(--sand-2); color: var(--ink); box-shadow: 0 0 0 2px var(--fuego); }
+body.pub[data-modo='oscuro'] .svc.on :is(.muted, .bs) { color: var(--ink-2); }
+body.pub[data-modo='oscuro'] :is(.slot.on, .day.on) { background: var(--fuego); color: var(--on-accent); border-color: var(--fuego); box-shadow: none; }
+body.pub[data-modo='oscuro'] .pill { background: var(--sand-2); color: var(--ink); }
+body.pub[data-modo='oscuro'] .tabs { background: var(--sand-1); }
+body.pub[data-modo='oscuro'] .tab.on { box-shadow: none; }
+body.pub[data-modo='oscuro'] .top { background: rgba(11, 11, 12, 0.92); border-bottom-color: var(--line); }
+body.pub[data-modo='oscuro'][data-estilo='oro'] .top { background: rgba(23, 19, 12, 0.92); }
+body.pub[data-modo='oscuro'] :is(.logo, .top .link, .foot) { color: var(--ink); }
+body.pub[data-modo='oscuro'] .day:disabled { opacity: 0.4; }
+body.pub[data-modo='oscuro'] .skel { background: linear-gradient(90deg, #1c1c1f 0, #26262a 160px, #1c1c1f 320px); background-size: 960px 100%; }
+body.pub[data-estilo][data-modo='oscuro'] .avatar:not(.has-photo) { background: var(--sand-2) !important; }
 
-/* ---------- Comunes a todos los estilos ---------- */
+/* ================= Comunes ================= */
 
-/* Texto encima del acento (en negro y dorado el acento es claro: el texto va oscuro). */
+/* Texto encima del acento (con acentos claros, como plateado o dorado, el texto va oscuro). */
 body.pub[data-estilo] :is(.btn:not(.btn-ghost):not(.btn-wa), .tab.on, .slot.on, .day.on) { color: var(--on-accent); }
 body.pub[data-estilo] .tab.on { box-shadow: none; }
 /* Portada y perfil sin foto: con los colores del estilo (en lugar del degradado de Vení). */
 body.pub[data-estilo] .biz-banner:not(.has-photo) { background: var(--est-cover) !important; }
 body.pub[data-estilo] .avatar:not(.has-photo) { background: var(--noche) !important; color: var(--fuego); }
-body.pub[data-estilo='blanco'] .avatar:not(.has-photo) { background: #111 !important; color: #fff; }
-body.pub:is([data-estilo='negro'], [data-estilo='dorado']) .avatar:not(.has-photo) { background: var(--sand-2) !important; }
 
 /* ---------- Botones ---------- */
 
@@ -135,19 +164,13 @@ body.pub[data-estilo] .btn:not(.btn-ghost):not(.btn-light) {
 }
 body.pub[data-estilo] .btn:not(.btn-ghost):not(.btn-light):hover { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 5px 0 var(--btn-edge), 0 16px 28px -12px var(--btn-glow); }
 body.pub[data-estilo] .btn:not(.btn-ghost):not(.btn-light):active { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 1px 0 var(--btn-edge); }
-/* WhatsApp en su verde, con letras blancas (menos en Negro, abajo). */
-body.pub[data-estilo]:not([data-estilo='negro']) .btn.btn-wa:not(.btn-ghost):not(.btn-light) {
+/* WhatsApp en su verde, con letras blancas (menos en blanco y negro con fondo oscuro, abajo). */
+body.pub[data-estilo]:not([data-estilo='neutro'][data-modo='oscuro']) .btn.btn-wa:not(.btn-ghost):not(.btn-light) {
   --btn-bg: linear-gradient(180deg, #2bc067 0%, #1a9d4f 100%); --btn-glow: rgba(31, 168, 85, 0.5); --btn-edge: #0f6a33; color: #fff;
 }
-/* Negro: los botones van en degradado de gris a rojo, con letras blancas (WhatsApp incluido). */
-body.pub[data-estilo='negro'] .btn:not(.btn-ghost):not(.btn-light) {
+/* Blanco y negro con fondo oscuro: botones en degradado de gris a rojo, con letras blancas (WhatsApp incluido). */
+body.pub[data-estilo='neutro'][data-modo='oscuro'] .btn:not(.btn-ghost):not(.btn-light) {
   --btn-bg: linear-gradient(135deg, #4a4a50 0%, #8e2a2a 55%, #d32f2f 100%);
   --btn-glow: rgba(211, 47, 47, 0.45); --btn-edge: #5c1414; color: #fff;
 }
-body.pub[data-estilo='negro'] .btn:disabled { opacity: 0.45; }
-
-/* Servicio elegido en los claros: fondo oscuro del estilo, así que los textos van claros (también «Agendar»). */
-body.pub[data-estilo]:not([data-estilo='negro']):not([data-estilo='dorado']) .svc.on .svc-right .small { color: #fff !important; }
-body.pub[data-estilo]:not([data-estilo='negro']):not([data-estilo='dorado']) .svc.on :is(.muted, .bs) { color: rgba(255, 255, 255, 0.72); }
-/* Plateado: el acento gris no se lee sobre el grafito; las iniciales van claras. */
-body.pub[data-estilo='plateado'] .avatar:not(.has-photo) { color: #eceef1; }
+body.pub[data-estilo='neutro'][data-modo='oscuro'] .btn:disabled { opacity: 0.45; }

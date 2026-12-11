@@ -123,22 +123,32 @@ function businessForm(b) {
     </form>`;
 }
 
-/** Muestras de colores para elegir cómo se ve la página pública del negocio. */
+/**
+ * Estilo de la página pública: un color y un fondo claro u oscuro. Se guarda como "rojo" o "rojo-oscuro"
+ * ("" = Vení con fondo claro). Las muestras cambian al elegir el fondo.
+ */
 function stylePicker(sel) {
-  const styles = state.config.styles;
-  if (!styles) return '';
-  const items = Object.entries(styles)
+  const colors = state.config.colors;
+  if (!colors) return '';
+  const dark = sel.endsWith('-oscuro');
+  const current = (dark ? sel.slice(0, -'-oscuro'.length) : sel) || 'veni';
+  const sw = (list, cls) => `<span class="estilo-sw ${cls}" aria-hidden="true">${list.map((c) => `<i style="background:${esc(c)}"></i>`).join('')}</span>`;
+  const items = Object.entries(colors)
     .map(
-      ([k, s]) => `<label class="estilo">
-        <input type="radio" name="style" value="${esc(k)}" ${k === sel ? 'checked' : ''}>
-        <span class="estilo-sw" aria-hidden="true">${s.swatch.map((c) => `<i style="background:${esc(c)}"></i>`).join('')}</span>
-        <span>${esc(s.label)}</span>
+      ([k, c]) => `<label class="estilo">
+        <input type="radio" name="style" value="${esc(k)}" ${k === current ? 'checked' : ''}>
+        ${sw(c.claro, 'sw-claro')}${sw(c.oscuro, 'sw-oscuro')}
+        <span>${esc(c.label)}</span>
       </label>`,
     )
     .join('');
   return `<div class="field">
     <label>Estilo de tu página</label>
-    <div class="estilos" role="radiogroup" aria-label="Estilo de tu página">${items}</div>
+    <div class="seg estilo-modo" role="radiogroup" aria-label="Fondo de tu página">
+      <label><input type="radio" name="modo" value="claro" ${dark ? '' : 'checked'}> ☀️ Fondo claro</label>
+      <label><input type="radio" name="modo" value="oscuro" ${dark ? 'checked' : ''}> 🌙 Fondo oscuro</label>
+    </div>
+    <div class="estilos ${dark ? 'oscuro' : ''}" role="radiogroup" aria-label="Color de tu página">${items}</div>
     <div class="hint">Los colores con los que tus clientes ven tu página al reservar. Puedes cambiarlo cuando quieras.</div>
   </div>`;
 }
@@ -178,6 +188,8 @@ function bindBusinessForm(isNew) {
       whatsapp: form.whatsapp.value,
       pay: $$('input[name=pay]:checked', form).map((i) => i.value),
     });
+  // Al cambiar el fondo, las muestras de colores se ven con ese fondo.
+  for (const r of $$('input[name=modo]', form)) r.onchange = () => $('.estilos', form)?.classList.toggle('oscuro', form.modo.value === 'oscuro');
   form.onsubmit = async (e) => {
     e.preventDefault();
     const btn = form.querySelector('button[type=submit]');
@@ -185,6 +197,8 @@ function bindBusinessForm(isNew) {
     try {
       const data = Object.fromEntries(new FormData(form));
       delete data.pay;
+      if (data.style != null) data.style = data.modo === 'oscuro' ? `${data.style}-oscuro` : data.style === 'veni' ? '' : data.style;
+      delete data.modo;
       const paymentMethods = $$('input[name=pay]:checked', form).map((i) => i.value);
       const { business } = await api('/api/my/business', {
         method: 'POST',

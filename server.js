@@ -12,7 +12,7 @@ import { saveImage, deleteImage, sniffImage, storageEnabled, uploadsDir } from '
 import { getRates, RATE_MODES } from './lib/rates.js';
 import { freeTimes, whoCanTake, pickStaff, dayClosed, blocksOn, parseServiceIds } from './lib/avail.js';
 import { pushEnabled, pushPublicKey, cleanSubscription, notifyBusiness, nativePushEnabled, cleanFcmToken, FCM_PREFIX } from './lib/push.js';
-import { negocioPage, ESTILOS, styleOf } from './lib/pages.js';
+import { negocioPage, COLORES, styleOf, isStyle } from './lib/pages.js';
 import { waitUntil, dangerouslyDeleteByTag } from '@vercel/functions';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -584,7 +584,7 @@ app.get('/api/config', (req, res) => {
     maxGallery: MAX_GALLERY,
     pushKey: pushEnabled ? pushPublicKey : null,
     nativePush: nativePushEnabled, // la app de Android puede recibir avisos (Firebase)
-    styles: Object.fromEntries(Object.entries(ESTILOS).map(([k, v]) => [k, { label: v.label, swatch: v.swatch }])),
+    colors: Object.fromEntries(Object.entries(COLORES).map(([k, v]) => [k, { label: v.label, claro: v.claro, oscuro: v.oscuro }])),
   });
 });
 
@@ -934,7 +934,7 @@ function businessInput(body) {
     // En el orden de la lista oficial y sin repetidos.
     paymentMethods: Object.keys(options).filter((k) => methods.includes(k)),
     paymentNotes: text(body.paymentNotes, { field: 'Las indicaciones de pago', max: 300 }),
-    style: body.style == null ? null : Object.hasOwn(ESTILOS, String(body.style)) ? String(body.style) : fail(400, 'Estilo no válido'),
+    style: body.style == null ? null : isStyle(body.style) ? styleOf(String(body.style)) : fail(400, 'Estilo no válido'),
   };
 }
 
