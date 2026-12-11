@@ -778,3 +778,35 @@ h3 { font-weight: 700; letter-spacing: -0.02em; }
   #results .biz-price { margin-top: 6px; align-self: flex-start; font-size: 0.8rem; padding: 2px 10px; }
   #results .skel-card .skel-cover { height: 72px; }
 }
+
+/* ── Reseñas ── */
+.rating { display: inline-flex; align-items: baseline; gap: 4px; font-size: 0.88rem; white-space: nowrap; }
+.rating b { color: #e0a100; font-weight: 800; }
+.rating > span { color: var(--muted); }
+.biz-body .rating { margin: 2px 0; }
+.rating-link { display: inline-block; text-decoration: none; margin: 0 8px 6px 0; }
+.stars { color: #f2b01e; letter-spacing: 2px; font-size: 1.05rem; }
+.stars-off { color: #d6d0c6; }
+.reviews { margin-top: 32px; }
+.reviews-head { display: flex; align-items: baseline; gap: 12px; flex-wrap: wrap; }
+.reviews-head h2 { margin: 0; }
+.reviews-head .rating { font-size: 1.05rem; }
+.review-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 12px; margin-top: 12px; }
+.review { background: var(--card, #fff); border: 1px solid var(--line); border-radius: 16px; padding: 14px 16px; }
+.review-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.review p { margin: 8px 0 6px; white-space: pre-line; overflow-wrap: anywhere; }
+.review-who { color: var(--muted); }
+.review-who b { color: var(--ink); }
+.review-card { margin-top: 16px; }
+.review-card h2 { font-size: 1.25rem; margin: 0 0 4px; }
+.review-mine .stars { font-size: 1.6rem; }
+.star-pick { display: flex; gap: 6px; margin: 14px 0 4px; }
+.star-pick label { margin: 0; cursor: pointer; font-size: 2.3rem; line-height: 1; color: #d6d0c6; transition: transform 0.15s, color 0.15s; -webkit-tap-highlight-color: transparent; }
+.star-pick label.on { color: #f2b01e; }
+.star-pick label:active { transform: scale(0.9); }
+.star-pick input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+.star-pick label:has(input:focus-visible) { outline: 2px solid var(--brand); outline-offset: 2px; border-radius: 6px; }
+.star-hint { min-height: 1.2em; margin-bottom: 12px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+body[data-modo='oscuro'] .review { background: var(--card); }
+body[data-modo='oscuro'] :is(.stars-off, .star-pick label:not(.on)) { color: #4a4a52; }

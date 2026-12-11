@@ -1,4 +1,4 @@
-import { $, api, esc, priceHtml, avatarHtml, coverHtml, renderNav, params, skeletonCards } from './common.js';
+import { $, api, esc, priceHtml, avatarHtml, coverHtml, renderNav, params, skeletonCards, ratingHtml } from './common.js';
 
 renderNav();
 
@@ -58,6 +58,7 @@ function card(b, i) {
       ${coverHtml(b, 'biz-cover', avatarHtml(b))}
       <div class="biz-body">
         <h3>${esc(b.name)}</h3>
+        ${ratingHtml(b.rating)}
         <div class="biz-meta">${esc(b.categoryLabel)} · ${esc(b.city)}, ${esc(b.countryName)}</div>
         ${b.minPrice != null ? `<div class="biz-price">Desde ${priceHtml(b.minPrice, b)}</div>` : ''}
         ${b.paymentMethods.length ? `<div class="biz-meta small" style="margin-top:4px">${b.paymentMethods.map((p) => esc(p.label)).join(' · ')}</div>` : ''}

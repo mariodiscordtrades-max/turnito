@@ -721,14 +721,21 @@ function goTo(date) {
 
 function apptCard(a, i, isNext = false) {
   const b = state.biz;
-  const reminder = `¡Hola, ${a.clientName.split(' ')[0]}! Te recordamos tu cita en ${b.name} el ${longDate(a.date)} a las ${fmtTime(a.start, b)} (${a.serviceName}). Si no puedes venir, avísanos por aquí. ¡Te esperamos!`;
+  const first = a.clientName.split(' ')[0];
+  const ticket = `${location.origin}/reserva?c=${encodeURIComponent(a.code)}`;
+  const reminder = `¡Hola, ${first}! 👋 Te recordamos tu cita en ${b.name}: ${a.serviceName}, el ${longDate(a.date)} a las ${fmtTime(a.start, b)}. Si no puedes venir, avísanos por aquí. ¡Te esperamos!\n\nTu cita: ${ticket}`;
+  const askReview = `¡Hola, ${first}! Gracias por venir a ${b.name} 🙌 ¿Nos regalas un minuto? Cuéntanos cómo te fue con tus estrellas aquí: ${ticket}`;
+  const today = todayIn(b.tz);
+  const ended = a.date < today || (a.date === today && a.end <= nowHHMM(b.tz));
   const act = (status, label, cls = 'btn-ghost') =>
     `<button class="btn ${cls} btn-sm" data-id="${a.id}" data-from="${a.status}" data-status="${status}">${label}</button>`;
   const actions =
     a.status === 'confirmada'
-      ? `${a.clientPhone ? `<a class="btn btn-wa btn-sm" target="_blank" rel="noopener" href="${esc(waLink(a.clientPhone, reminder))}">Recordar</a>` : ''}
+      ? `${a.clientPhone && !ended ? `<a class="btn btn-wa btn-sm" target="_blank" rel="noopener" href="${esc(waLink(a.clientPhone, reminder))}">Recordar</a>` : ''}
          ${act('completada', 'Atendida')}${act('no_asistio', 'No vino')}${act('cancelada', 'Cancelar', 'btn-danger')}`
-      : act('confirmada', 'Reabrir');
+      : a.status === 'completada'
+        ? `${a.clientPhone ? `<a class="btn btn-wa btn-sm" target="_blank" rel="noopener" href="${esc(waLink(a.clientPhone, askReview))}">Pedir reseña</a>` : ''}${act('confirmada', 'Reabrir')}`
+        : act('confirmada', 'Reabrir');
   return `
     <div class="appt is-${a.status} ${isNext ? 'is-next' : ''} reveal" style="--i:${Math.min(i, 6)}">
       <div class="appt-time"><b>${esc(fmtTime(a.start, b))}</b><span>hasta ${esc(fmtTime(a.end, b))}</span></div>
@@ -2144,3 +2151,9 @@ async function renderProfile(el) {
 init().catch((err) => {
   app.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
 });
+
+// Hora actual en la zona del negocio ("15:30"), para saber si una cita ya terminó.
+function nowHHMM(tz) {
+  return new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date());
+}
+

@@ -1,4 +1,4 @@
-import { $, api, esc, priceHtml, fmtTime, longDate, titleDate, waLink, toast, renderNav, params, CHECK, confetti, applyStyle } from './common.js';
+import { $, api, esc, priceHtml, fmtTime, longDate, titleDate, waLink, toast, renderNav, params, CHECK, confetti, applyStyle, busy, starsText } from './common.js';
 
 renderNav();
 
@@ -69,6 +69,7 @@ function render(a) {
         ${a.canCancel ? '<button class="btn btn-danger btn-sm" id="cancel">Cancelar cita</button>' : ''}
       </div>
     </div>
+    ${reviewCard(a)}
     ${a.status === 'cancelada' ? `<p style="text-align:center;margin-top:18px"><a class="btn" href="/negocio?s=${encodeURIComponent(b.slug)}">Agendar otra hora</a></p>` : ''}`;
 
   $('#copy').onclick = async () => {
@@ -80,6 +81,7 @@ function render(a) {
     }
   };
   $('#ics')?.addEventListener('click', () => downloadIcs(a, link));
+  bindReview(a);
   $('#cancel')?.addEventListener('click', async () => {
     if (!confirm('¿Seguro que quieres cancelar esta cita?')) return;
     try {
@@ -123,3 +125,66 @@ function downloadIcs(a, link) {
 }
 
 load();
+
+const STAR_HINT = ['', 'Muy mal', 'Mal', 'Regular', 'Bien', '¡Excelente!'];
+
+function reviewCard(a) {
+  if (a.review) {
+    return `
+    <div class="card review-card load-in" style="--d:1">
+      <h2>Tu reseña</h2>
+      <div class="review-mine">${starsText(a.review.stars)}</div>
+      ${a.review.comment ? `<p>${esc(a.review.comment)}</p>` : ''}
+      <p class="muted small">¡Gracias! Ya se ve en la página de ${esc(a.business.name)}.</p>
+    </div>`;
+  }
+  if (!a.canReview) return '';
+  return `
+    <form class="card review-card load-in" style="--d:1" id="review-form">
+      <h2>¿Cómo te fue?</h2>
+      <p class="muted small">Tu opinión ayuda a otros clientes y a ${esc(a.business.name)}. Se publica con tu primer nombre y la inicial de tu apellido.</p>
+      <div class="star-pick" role="radiogroup" aria-label="Estrellas">
+        ${[1, 2, 3, 4, 5].map((n) => `<label><input type="radio" name="stars" value="${n}"><span aria-hidden="true">★</span><span class="sr">${n} ${n === 1 ? 'estrella' : 'estrellas'}</span></label>`).join('')}
+      </div>
+      <div class="star-hint muted small" id="star-hint">Toca las estrellas</div>
+      <div class="field">
+        <label for="r-comment">Comentario <span class="muted">(opcional)</span></label>
+        <textarea id="r-comment" name="comment" rows="3" maxlength="500" placeholder="¿Qué te gustó? ¿Qué mejorarías?"></textarea>
+      </div>
+      <div id="review-error"></div>
+      <button class="btn btn-block" type="submit">Publicar reseña</button>
+    </form>`;
+}
+
+function bindReview(a) {
+  const form = $('#review-form');
+  if (!form) return;
+  const pick = form.querySelector('.star-pick');
+  const paint = (n) => {
+    for (const l of pick.querySelectorAll('label')) l.classList.toggle('on', Number(l.querySelector('input').value) <= n);
+    $('#star-hint').textContent = n ? STAR_HINT[n] : 'Toca las estrellas';
+  };
+  pick.addEventListener('change', () => paint(Number(form.stars.value)));
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const stars = Number(form.stars.value);
+    const err = $('#review-error');
+    if (!stars) {
+      err.innerHTML = '<div class="error-msg">Elige de 1 a 5 estrellas.</div>';
+      return;
+    }
+    const restore = busy(form.querySelector('button[type=submit]'));
+    try {
+      const { appointment } = await api(`/api/appointments/${encodeURIComponent(a.code)}/review`, {
+        method: 'POST',
+        body: { stars, comment: form.comment.value },
+      });
+      render(appointment);
+      toast('¡Gracias por tu reseña!');
+    } catch (ex) {
+      restore();
+      err.innerHTML = `<div class="error-msg">${esc(ex.message)}</div>`;
+    }
+  });
+}
+

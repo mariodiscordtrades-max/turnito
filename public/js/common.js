@@ -379,3 +379,15 @@ export function applyStyle(style = '') {
   if (dark) body.dataset.modo = 'oscuro';
   else delete body.dataset.modo;
 }
+
+/** «★ 4.8 (12)» para la lista y la cabecera del negocio. rating: { avg, count } o null. */
+export function ratingHtml(rating, { long = false } = {}) {
+  if (!rating?.count) return '';
+  const avg = rating.avg.toLocaleString('es', { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+  const n = long ? `${rating.count} ${rating.count === 1 ? 'reseña' : 'reseñas'}` : rating.count;
+  return `<span class="rating" aria-label="${avg} de 5 estrellas, ${rating.count} ${rating.count === 1 ? 'reseña' : 'reseñas'}"><b>★ ${avg}</b> <span>(${n})</span></span>`;
+}
+
+/** Cinco estrellas llenas o vacías (solo para ver). */
+export const starsText = (n) => `<span class="stars" aria-label="${n} de 5 estrellas">${'★'.repeat(n)}<span class="stars-off">${'★'.repeat(5 - n)}</span></span>`;
+

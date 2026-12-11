@@ -417,8 +417,24 @@ function publicBusiness(b) {
     avatarUrl: b.avatar_url || null,
     bannerUrl: b.banner_url || null,
     style: styleOf(b.style),
+    rating: b.rating_count ? { avg: Math.round((b.rating_sum / b.rating_count) * 10) / 10, count: b.rating_count } : null,
   };
 }
+
+// Reseñas: se puede dejar una por cita, desde su enlace, cuando ya pasó y no se canceló (hasta 60 días después).
+const REVIEW_DAYS = 60;
+function reviewOpen(a, biz) {
+  if (a.status === 'cancelada' || a.status === 'no_asistio') return false;
+  const now = nowParts(COUNTRIES[biz.country].tz);
+  const ended = a.date < now.date || (a.date === now.date && a.end_min <= now.minutes);
+  return ended && a.date >= addDays(now.date, -REVIEW_DAYS);
+}
+// En público solo el primer nombre y la inicial del apellido: «Luis M.»
+const shortName = (name) => {
+  const [first = '', second = ''] = String(name).trim().split(/\s+/);
+  return second ? `${first} ${second[0].toUpperCase()}.` : first;
+};
+const publicReview = (r) => ({ stars: r.stars, comment: r.comment, name: shortName(r.client_name), service: r.service_name, at: r.created_at });
 
 /**
  * Tasa con la que se muestran los bolívares: la del BCV (dólar o euro) si el negocio eligió la automática,
@@ -557,7 +573,7 @@ function dayLabel(date, country) {
   return new Date(`${date}T12:00:00Z`).toLocaleDateString('es-VE', { weekday: 'short', day: 'numeric', month: 'short', timeZone: 'UTC' }).replace(/\./g, '');
 }
 
-function appointmentView(a, biz) {
+function appointmentView(a, biz, review = null) {
   const now = nowParts(COUNTRIES[biz.country].tz);
   const upcoming = a.date > now.date || (a.date === now.date && a.start_min > now.minutes);
   return {
@@ -572,6 +588,8 @@ function appointmentView(a, biz) {
     clientName: a.client_name,
     note: a.note,
     canCancel: a.status === 'confirmada' && upcoming,
+    review: review ? { stars: review.stars, comment: review.comment } : null,
+    canReview: !review && reviewOpen(a, biz),
     business: publicBusiness(biz),
   };
 }
@@ -631,11 +649,12 @@ app.get('/api/businesses', async (req, res) => {
 
 app.get('/api/businesses/:slug', async (req, res) => {
   const b = await getBusinessBySlug(req.q, req.params.slug);
-  const [services, hours, gallery, staff] = await Promise.all([
+  const [services, hours, gallery, staff, reviews] = await Promise.all([
     req.q('SELECT * FROM services WHERE business_id = $1 AND active = 1 AND deleted = 0 ORDER BY price', [b.id]),
     req.q('SELECT weekday, open, close FROM hours WHERE business_id = $1 ORDER BY weekday', [b.id]),
     req.q('SELECT * FROM gallery WHERE business_id = $1 ORDER BY position, id', [b.id]),
     activeStaff(req.q, b.id),
+    req.q('SELECT * FROM reviews WHERE business_id = $1 ORDER BY created_at DESC LIMIT 30', [b.id]),
   ]);
   publicCache(res, 30, 300);
   res.set('Vercel-Cache-Tag', bizTag(b.owner_id));
@@ -645,6 +664,7 @@ app.get('/api/businesses/:slug', async (req, res) => {
     hours,
     gallery: gallery.map(publicPhoto),
     staff: staff.map(({ id, name, service_ids }) => ({ id, name, serviceIds: publicStaff({ service_ids }).serviceIds })),
+    reviews: reviews.map(publicReview),
   });
 });
 
@@ -727,8 +747,44 @@ app.post('/api/businesses/:slug/appointments', async (req, res) => {
 app.get('/api/appointments/:code', async (req, res) => {
   await limit(req, 'lookup', clientIp(req), ...LIMITS.lookup);
   const a = (await one(req.q, 'SELECT * FROM appointments WHERE code = $1', [String(req.params.code)])) ?? fail(404, 'No encontramos esta cita');
-  const b = await one(req.q, 'SELECT * FROM businesses WHERE id = $1', [a.business_id]);
-  res.json({ appointment: appointmentView(a, b) });
+  const [b, review] = await Promise.all([
+    one(req.q, 'SELECT * FROM businesses WHERE id = $1', [a.business_id]),
+    one(req.q, 'SELECT stars, comment FROM reviews WHERE appointment_id = $1', [a.id]),
+  ]);
+  res.json({ appointment: appointmentView(a, b, review) });
+});
+
+app.post('/api/appointments/:code/review', async (req, res) => {
+  await limit(req, 'lookup', clientIp(req), ...LIMITS.lookup);
+  const a = (await one(req.q, 'SELECT * FROM appointments WHERE code = $1', [String(req.params.code)])) ?? fail(404, 'No encontramos esta cita');
+  const stars = Number(req.body.stars);
+  if (!Number.isInteger(stars) || stars < 1 || stars > 5) fail(400, 'Elige de 1 a 5 estrellas');
+  const comment = text(req.body.comment, { field: 'El comentario', max: 500 });
+
+  const saved = await req.tx(async (q) => {
+    const b = await lockBiz(q, a.business_id);
+    if (!reviewOpen(a, b)) fail(409, 'Podrás dejar tu reseña después de tu cita');
+    const [row] = await q(
+      `INSERT INTO reviews (business_id, appointment_id, stars, comment, client_name, service_name, created_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7) ON CONFLICT (appointment_id) DO NOTHING RETURNING *`,
+      [b.id, a.id, stars, comment, a.client_name, a.service_name, Date.now()],
+    );
+    if (!row) fail(409, 'Ya dejaste tu reseña de esta cita');
+    const [biz] = await q('UPDATE businesses SET rating_sum = rating_sum + $2, rating_count = rating_count + 1 WHERE id = $1 RETURNING *', [b.id, stars]);
+    return { row, biz };
+  });
+
+  const { row, biz } = saved;
+  waitUntil(purgeCache(bizTag(biz.owner_id))); // que la página del negocio muestre la reseña ya
+  waitUntil(
+    notifyBusiness(req.q, biz.id, {
+      title: `Nueva reseña: ${'★'.repeat(stars)}${'☆'.repeat(5 - stars)}`,
+      body: `${shortName(a.client_name)}${comment ? `: ${comment.slice(0, 120)}` : ` · ${a.service_name}`}`,
+      url: `/negocio?s=${encodeURIComponent(biz.slug)}#resenas`,
+      tag: `resena-${a.code}`,
+    }),
+  );
+  res.status(201).json({ appointment: appointmentView(a, biz, row) });
 });
 
 app.post('/api/appointments/:code/cancel', async (req, res) => {

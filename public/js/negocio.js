@@ -1,6 +1,6 @@
 import {
   $, api, esc, priceHtml, fmtTime, since, phoneExample, duration, longDate, shortWeekday, dayNum, todayIn, WEEKDAYS,
-  avatarHtml, coverHtml, waLink, toast, renderNav, params, ARROW, busy, applyStyle,
+  avatarHtml, coverHtml, waLink, toast, renderNav, params, ARROW, busy, applyStyle, ratingHtml, starsText,
 } from './common.js';
 import { openLightbox } from './lightbox.js';
 
@@ -21,7 +21,7 @@ $('#page').innerHTML = `
 
 const page = $('#page');
 const slug = params.get('s');
-const state = { biz: null, services: [], gallery: [], staff: [], service: null, staffId: null, date: null, time: null, req: 0 };
+const state = { biz: null, services: [], gallery: [], staff: [], reviews: [], service: null, staffId: null, date: null, time: null, req: 0 };
 const WORKS_SHOWN = 9; // fotos visibles en el mosaico; el resto se ve en el visor
 
 async function init() {
@@ -39,6 +39,7 @@ async function init() {
   applyStyle(state.biz.style);
   state.services = data.services;
   state.gallery = data.gallery ?? [];
+  state.reviews = data.reviews ?? [];
   state.staff = data.staff ?? [];
   document.title = `${state.biz.name} — Agenda tu cita en Vení`;
   render(data.hours);
@@ -91,6 +92,7 @@ function render(hours) {
         ${avatarHtml(b, 'avatar-lg', { eager: true })}
         <div>
           <h1>${esc(b.name)}</h1>
+          ${b.rating ? `<a class="rating-link" href="#resenas">${ratingHtml(b.rating, { long: true })}</a>` : ''}
           <span class="pill">${esc(b.categoryLabel)}</span>
           <span class="muted small">&nbsp;${esc(b.city)}, ${esc(b.countryName)}</span>
         </div>
@@ -146,6 +148,7 @@ function render(hours) {
             : ''
         }
       </div>
+      ${reviewsBlock(b)}
     </section>
 
     <aside class="card booking load-in" style="--d:2" id="booking">
@@ -358,3 +361,30 @@ async function submit(e) {
 }
 
 init();
+
+/** Reseñas de clientes (solo de quienes tuvieron una cita aquí). */
+function reviewsBlock(b) {
+  if (!state.reviews.length) return '';
+  const when = (t) => new Date(t).toLocaleDateString('es', { day: 'numeric', month: 'short', year: 'numeric' });
+  return `
+    <section class="reviews" id="resenas">
+      <div class="reviews-head reveal">
+        <h2>Reseñas</h2>
+        ${ratingHtml(b.rating, { long: true })}
+      </div>
+      <p class="muted small reveal">Solo pueden opinar clientes que tuvieron una cita aquí.</p>
+      <div class="review-list">
+        ${state.reviews
+          .map(
+            (r, i) => `
+        <article class="review reveal" style="--i:${Math.min(i, 5)}">
+          <div class="review-top">${starsText(r.stars)}<span class="muted small">${esc(when(r.at))}</span></div>
+          ${r.comment ? `<p>${esc(r.comment)}</p>` : ''}
+          <div class="small review-who"><b>${esc(r.name)}</b>${r.service ? ` · ${esc(r.service)}` : ''}</div>
+        </article>`,
+          )
+          .join('')}
+      </div>
+    </section>`;
+}
+
