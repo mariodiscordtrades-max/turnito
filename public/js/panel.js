@@ -1757,8 +1757,9 @@ function nativeToken() {
         const finish = (fn, v) => {
           if (done) return;
           done = true;
-          ok.then((h) => h.remove());
-          bad.then((h) => h.remove());
+          // Según la versión, addListener devuelve el oyente o una promesa: Promise.resolve cubre ambos.
+          Promise.resolve(ok).then((h) => h?.remove?.()).catch(() => {});
+          Promise.resolve(bad).then((h) => h?.remove?.()).catch(() => {});
           fn(v);
         };
         const ok = PN.addListener('registration', (t) => finish(resolve, t.value));
@@ -1800,6 +1801,7 @@ async function bindNativePushCard() {
     const btn = e.target.closest('[data-push]');
     if (!btn) return;
     btn.disabled = true;
+    btn.classList.add('is-loading');
     try {
       if (btn.dataset.push === 'on') {
         const perm = await PN.requestPermissions();
