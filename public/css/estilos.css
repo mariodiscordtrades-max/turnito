@@ -122,3 +122,25 @@ body.pub[data-estilo] .biz-banner:not(.has-photo) { background: var(--est-cover)
 body.pub[data-estilo] .avatar:not(.has-photo) { background: var(--noche) !important; color: var(--fuego); }
 body.pub[data-estilo='blanco'] .avatar:not(.has-photo) { background: #111 !important; color: #fff; }
 body.pub:is([data-estilo='negro'], [data-estilo='dorado']) .avatar:not(.has-photo) { background: var(--sand-2) !important; }
+
+/* ---------- Botones ---------- */
+
+/* Botón principal con el color del estilo; el borde 3D de abajo usa el tono oscuro del estilo (no el rojo de Vení). */
+body.pub[data-estilo] .btn:not(.btn-ghost):not(.btn-light) {
+  --btn-bg: linear-gradient(180deg, var(--fuego-2) 0%, var(--fuego) 60%, var(--brand-dark) 100%);
+  --btn-glow: color-mix(in srgb, var(--fuego) 45%, transparent);
+  --btn-edge: color-mix(in srgb, var(--brand-dark) 70%, #000);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 3px 0 var(--btn-edge), 0 10px 22px -10px var(--btn-glow);
+}
+body.pub[data-estilo] .btn:not(.btn-ghost):not(.btn-light):hover { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3), 0 5px 0 var(--btn-edge), 0 16px 28px -12px var(--btn-glow); }
+body.pub[data-estilo] .btn:not(.btn-ghost):not(.btn-light):active { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 1px 0 var(--btn-edge); }
+/* WhatsApp en su verde, con letras blancas (menos en Negro, abajo). */
+body.pub[data-estilo]:not([data-estilo='negro']) .btn.btn-wa:not(.btn-ghost):not(.btn-light) {
+  --btn-bg: linear-gradient(180deg, #2bc067 0%, #1a9d4f 100%); --btn-glow: rgba(31, 168, 85, 0.5); --btn-edge: #0f6a33; color: #fff;
+}
+/* Negro: los botones van en degradado de gris a rojo, con letras blancas (WhatsApp incluido). */
+body.pub[data-estilo='negro'] .btn:not(.btn-ghost):not(.btn-light) {
+  --btn-bg: linear-gradient(135deg, #4a4a50 0%, #8e2a2a 55%, #d32f2f 100%);
+  --btn-glow: rgba(211, 47, 47, 0.45); --btn-edge: #5c1414; color: #fff;
+}
+body.pub[data-estilo='negro'] .btn:disabled { opacity: 0.45; }
