@@ -56,6 +56,22 @@ app.use((req, res, next) => {
 
 app.use(express.json({ limit: '50kb' }));
 
+// Android: confirma que los enlaces de esta web pueden abrirse en la app de Vení (com.veni.app).
+// La huella es la del certificado con que se firma la app (app-android/signing.keystore).
+app.get('/.well-known/assetlinks.json', (req, res) => {
+  res.set('Cache-Control', 'public, max-age=3600');
+  res.json([
+    {
+      relation: ['delegate_permission/common.handle_all_urls'],
+      target: {
+        namespace: 'android_app',
+        package_name: 'com.veni.app',
+        sha256_cert_fingerprints: ['0B:63:41:B4:54:78:90:6E:9A:67:93:66:5B:C4:A5:35:78:35:ED:B3:5A:77:C7:86:4F:53:E3:57:3A:C2:7D:E4'],
+      },
+    },
+  ]);
+});
+
 // Privacidad, términos y cookies (textos en lib/legal.js). Iguales para todos: el CDN las guarda un día.
 app.get(LEGAL_PAGES.map((k) => `/${k}`), (req, res) => {
   res.set('Cache-Control', 'public, max-age=0, s-maxage=86400, stale-while-revalidate=604800');
