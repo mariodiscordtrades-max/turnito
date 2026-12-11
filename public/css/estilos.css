@@ -147,7 +147,7 @@ body.pub[data-estilo][data-modo='oscuro'] .avatar:not(.has-photo) { background: 
 /* ================= Comunes ================= */
 
 /* Texto encima del acento (con acentos claros, como plateado o dorado, el texto va oscuro). */
-body:is(.pub, .mi-panel)[data-estilo] :is(.btn:not(.btn-ghost):not(.btn-wa), .tab.on, .slot.on, .day.on) { color: var(--on-accent); }
+body:is(.pub, .mi-panel)[data-estilo] :is(.btn:not(.btn-ghost):not(.btn-wa):not(.btn-danger), .tab.on, .slot.on, .day.on) { color: var(--on-accent); }
 body.pub[data-estilo] .tab.on { box-shadow: none; }
 /* Portada y perfil sin foto: con los colores del estilo (en lugar del degradado de Vení). */
 body.pub[data-estilo] .biz-banner:not(.has-photo) { background: var(--est-cover) !important; }
@@ -169,7 +169,7 @@ body:is(.pub, .mi-panel)[data-estilo]:not([data-estilo='neutro'][data-modo='oscu
   --btn-bg: linear-gradient(180deg, #2bc067 0%, #1a9d4f 100%); --btn-glow: rgba(31, 168, 85, 0.5); --btn-edge: #0f6a33; color: #fff;
 }
 /* Blanco y negro con fondo oscuro: botones en degradado de gris a rojo, con letras blancas (WhatsApp incluido). */
-body.pub[data-estilo='neutro'][data-modo='oscuro'] .btn:not(.btn-ghost):not(.btn-light) {
+body.pub[data-estilo='neutro'][data-modo='oscuro'] .btn:not(.btn-ghost):not(.btn-light):not(.btn-danger) {
   --btn-bg: linear-gradient(135deg, #4a4a50 0%, #8e2a2a 55%, #d32f2f 100%);
   --btn-glow: rgba(211, 47, 47, 0.45); --btn-edge: #5c1414; color: #fff;
 }
@@ -224,3 +224,9 @@ body.mi-panel[data-estilo='plateado'] .ph-avatar:not(.has-photo) { color: #eceef
 body.mi-panel[data-estilo] { background: var(--bg); min-height: 100vh; }
 /* Blanco y negro en claro: perfil negro con iniciales blancas. */
 html:not([data-tema='oscuro']) body.mi-panel[data-estilo='neutro'] .ph-avatar:not(.has-photo) { background: #111 !important; color: #fff; }
+
+/* Botón rojo (Cancelar): siempre letra roja y legible, también con fondo oscuro. */
+body:is(.pub, .mi-panel)[data-estilo] .btn.btn-danger { color: var(--err); }
+body.pub[data-modo='oscuro'] .btn.btn-danger { background: var(--card); color: #ff7b6b; border-color: rgba(255, 123, 107, 0.45); }
+body.pub[data-modo='oscuro'] .btn.btn-danger:hover { background: rgba(255, 123, 107, 0.12); }
+
