@@ -140,16 +140,18 @@ const STAR_HINT = ['', 'Muy mal', 'Mal', 'Regular', 'Bien', '¡Excelente!'];
 function reviewCard(a) {
   if (a.review) {
     return `
-    <div class="card review-card load-in" style="--d:1">
+    <div class="card review-card load-in" style="--d:1" id="resena">
       <h2>Tu reseña</h2>
       <div class="review-mine">${starsText(a.review.stars)}</div>
       ${a.review.comment ? `<p>${esc(a.review.comment)}</p>` : ''}
+      ${a.review.reply ? `<div class="review-reply"><b>Respuesta de ${esc(a.business.name)}</b><p>${esc(a.review.reply)}</p></div>` : ''}
       <p class="muted small">¡Gracias! Ya se ve en la página de ${esc(a.business.name)}.</p>
     </div>`;
   }
   if (!a.canReview) return '';
   return `
     <form class="card review-card load-in" style="--d:1" id="review-form">
+      <span id="resena"></span>
       <h2>¿Cómo te fue?</h2>
       <p class="muted small">Tu opinión ayuda a otros clientes y a ${esc(a.business.name)}. Se publica con tu primer nombre y la inicial de tu apellido.</p>
       <div class="star-pick" role="radiogroup" aria-label="Estrellas">

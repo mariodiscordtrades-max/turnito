@@ -238,7 +238,7 @@ function bindBusinessForm(isNew) {
 
 // ---------- Estructura del panel ----------
 
-const TABS = [['agenda', 'Agenda'], ['clientes', 'Clientes'], ['resumen', 'Resumen'], ['servicios', 'Servicios'], ['horario', 'Horario'], ['equipo', 'Equipo'], ['fotos', 'Fotos'], ['perfil', 'Perfil']];
+const TABS = [['agenda', 'Agenda'], ['clientes', 'Clientes'], ['resenas', 'Reseñas'], ['resumen', 'Resumen'], ['servicios', 'Servicios'], ['horario', 'Horario'], ['equipo', 'Equipo'], ['fotos', 'Fotos'], ['perfil', 'Perfil']];
 
 // Iconos de trazo (heredan el color del texto).
 const svg = (paths) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${paths}</svg>`;
@@ -250,6 +250,7 @@ const ICON = {
   perfil: svg('<circle cx="12" cy="8" r="4"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6"/>'),
   clientes: svg('<path d="M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1Z"/><circle cx="9" cy="11" r="2.5"/><path d="M5.5 17c.6-1.9 1.9-3 3.5-3s2.9 1.1 3.5 3M15 10h3M15 14h3"/>'),
   resumen: svg('<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>'),
+  resenas: svg('<path d="m12 3 2.6 5.6 6.1.7-4.5 4.2 1.2 6L12 16.6 6.6 19.5l1.2-6-4.5-4.2 6.1-.7z"/>'),
   equipo: svg('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c1-3.5 3.5-5.5 6.5-5.5s5.5 2 6.5 5.5"/><circle cx="17" cy="9" r="2.8"/><path d="M16.5 14.6c2.5.2 4.2 2 5 4.9"/>'),
   bell: svg('<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>'),
   lock: svg('<rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'),
@@ -453,7 +454,7 @@ function renderTab() {
   const ticket = ++renderTicket;
   el.onsubmit = el.onclick = el.onchange = null; // cada pestaña pone sus propios manejadores
   el.innerHTML = '<div class="spinner"></div>';
-  ({ agenda: renderAgenda, clientes: renderClients, resumen: renderStats, servicios: renderServices, horario: renderHours, equipo: renderTeam, fotos: renderPhotos, perfil: renderProfile })[state.tab]?.(el, ticket)
+  ({ agenda: renderAgenda, clientes: renderClients, resenas: renderReviews, resumen: renderStats, servicios: renderServices, horario: renderHours, equipo: renderTeam, fotos: renderPhotos, perfil: renderProfile })[state.tab]?.(el, ticket)
     ?.catch((err) => {
       if (!stale(ticket)) el.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
     });
@@ -2503,3 +2504,114 @@ function bindDepositSettings() {
   });
 }
 
+// ---------- Reseñas: ver todas, responder y ocultar comentarios ----------
+
+const REVIEW_FILTERS = [['todas', 'Todas'], ['sin', 'Sin responder'], ['bajas', '1 a 3 estrellas'], ['ocultas', 'Ocultas']];
+
+async function renderReviews(el, ticket) {
+  const { summary, reviews } = await api('/api/my/reviews');
+  if (stale(ticket)) return;
+  const filter = state.reviewFilter ?? 'todas';
+  const when = (t) => new Date(t).toLocaleDateString('es', { day: 'numeric', month: 'short', year: 'numeric' });
+  const stars = (n) => `<span class="stars" aria-label="${n} de 5 estrellas">${'★'.repeat(n)}<span class="stars-off">${'★'.repeat(5 - n)}</span></span>`;
+  const max = Math.max(1, ...summary.dist);
+  const pending = reviews.filter((r) => r.comment && !r.reply && !r.hidden).length;
+  const link = `${location.origin}/negocio?s=${encodeURIComponent(state.biz.slug)}#resenas`;
+
+  const row = (r) => `
+    <article class="rv-item ${r.hidden ? 'is-hidden' : ''}" data-review="${r.id}">
+      <div class="rv-top">${stars(r.stars)}<span class="muted small">${esc(when(r.at))}</span></div>
+      <div class="small"><b>${esc(r.clientName)}</b>${r.serviceName ? ` · ${esc(r.serviceName)}` : ''}</div>
+      ${r.comment ? `<p class="rv-text">${esc(r.comment)}</p>` : '<p class="muted small rv-text">Solo dejó estrellas.</p>'}
+      ${r.hidden ? `<p class="rv-flag small">Comentario oculto${r.hiddenReason ? `: ${esc(r.hiddenReason)}` : ''}. Las estrellas siguen contando en tu promedio.</p>` : ''}
+      ${r.reply ? `<div class="rv-reply"><b>Tu respuesta</b><p>${esc(r.reply)}</p></div>` : ''}
+      <form class="rv-form" hidden>
+        <textarea name="reply" maxlength="500" rows="3" placeholder="Gracias por venir, ¡te esperamos pronto!">${esc(r.reply)}</textarea>
+        <div class="actions"><button class="btn btn-sm" type="submit">Publicar respuesta</button><button class="btn btn-ghost btn-sm" type="button" data-rv="cancel">Cancelar</button></div>
+      </form>
+      <div class="actions rv-actions">
+        ${r.comment && !r.hidden ? `<button class="btn btn-ghost btn-sm" type="button" data-rv="reply">${r.reply ? 'Editar respuesta' : 'Responder'}</button>` : ''}
+        ${r.reply ? '<button class="btn btn-ghost btn-sm" type="button" data-rv="unreply">Borrar respuesta</button>' : ''}
+        ${r.comment ? `<button class="btn btn-ghost btn-sm" type="button" data-rv="${r.hidden ? 'show' : 'hide'}">${r.hidden ? 'Volver a mostrar' : 'Ocultar comentario'}</button>` : ''}
+      </div>
+    </article>`;
+
+  const draw = () => {
+    const f = state.reviewFilter ?? 'todas';
+    const list = reviews.filter((r) => (f === 'sin' ? r.comment && !r.reply && !r.hidden : f === 'bajas' ? r.stars <= 3 : f === 'ocultas' ? r.hidden : true));
+    $('#rv-list').innerHTML = list.length
+      ? list.map(row).join('')
+      : `<div class="empty">${reviews.length ? 'No hay reseñas con este filtro.' : 'Aún no tienes reseñas. Después de cada cita, toca «Pedir reseña» en la agenda o deja que Vení se la pida al cliente.'}</div>`;
+  };
+
+  el.innerHTML = `
+    <div class="panel-head load-in">
+      <div><h2 style="margin:0">Reseñas</h2><p class="muted small" style="margin:4px 0 0">Lo que dicen tus clientes. Solo opinan quienes tuvieron una cita contigo.</p></div>
+      <button class="btn btn-ghost btn-sm" type="button" id="rv-share">Copiar enlace a mis reseñas</button>
+    </div>
+    <div class="rv-summary card load-in" style="--d:1">
+      <div class="rv-avg"><b>${summary.avg != null ? String(summary.avg).replace('.', ',') : '–'}</b>${summary.avg != null ? stars(Math.round(summary.avg)) : ''}<span class="muted small">${summary.count} ${summary.count === 1 ? 'reseña' : 'reseñas'}</span></div>
+      <div class="rv-bars">${[5, 4, 3, 2, 1].map((n) => `<div class="rv-bar"><span>${n} ★</span><i><em style="width:${(summary.dist[n - 1] / max) * 100}%"></em></i><span>${summary.dist[n - 1]}</span></div>`).join('')}</div>
+    </div>
+    ${pending ? `<p class="small client-tip load-in" style="--d:2">💬 Tienes ${pending} ${pending === 1 ? 'comentario sin responder' : 'comentarios sin responder'}. Responder muestra que te importan tus clientes.</p>` : ''}
+    <div class="chips load-in" style="--d:2" role="tablist">${REVIEW_FILTERS.map(([k, l]) => `<button type="button" class="chip ${k === filter ? 'on' : ''}" data-rv-filter="${k}">${esc(l)}</button>`).join('')}</div>
+    <div id="rv-list" class="rv-list"></div>`;
+  draw();
+
+  const save = async (id, path, body, msg) => {
+    try {
+      await api(`/api/my/reviews/${id}/${path}`, { method: path === 'reply' ? 'PUT' : 'POST', body });
+      toast(msg, 'ok');
+      if (!stale(ticket)) renderTab();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  };
+
+  el.onclick = async (e) => {
+    const f = e.target.closest('[data-rv-filter]');
+    if (f) {
+      state.reviewFilter = f.dataset.rvFilter;
+      $$('[data-rv-filter]').forEach((b) => b.classList.toggle('on', b === f));
+      return draw();
+    }
+    if (e.target.closest('#rv-share')) {
+      try {
+        await navigator.clipboard.writeText(link);
+        toast('Enlace copiado. Compártelo en tus estados.', 'ok');
+      } catch {
+        prompt('Copia este enlace:', link);
+      }
+      return;
+    }
+    const btn = e.target.closest('[data-rv]');
+    if (!btn) return;
+    const item = btn.closest('[data-review]');
+    const id = item.dataset.review;
+    const form = item.querySelector('.rv-form');
+    const act = btn.dataset.rv;
+    if (act === 'reply') {
+      form.hidden = false;
+      item.querySelector('.rv-actions').hidden = true;
+      form.querySelector('textarea').focus();
+    } else if (act === 'cancel') {
+      form.hidden = true;
+      item.querySelector('.rv-actions').hidden = false;
+    } else if (act === 'unreply') {
+      if (confirm('¿Borrar tu respuesta?')) save(id, 'reply', { reply: '' }, 'Respuesta borrada');
+    } else if (act === 'hide') {
+      const reason = prompt('¿Por qué lo ocultas? (opcional, solo lo ves tú)\nEj.: ofensivo, no es cliente, spam', '');
+      if (reason !== null) save(id, 'hide', { hidden: true, reason }, 'Comentario oculto. Las estrellas siguen contando.');
+    } else if (act === 'show') {
+      save(id, 'hide', { hidden: false }, 'Comentario visible otra vez');
+    }
+  };
+  el.onsubmit = (e) => {
+    const form = e.target.closest('.rv-form');
+    if (!form) return;
+    e.preventDefault();
+    const reply = form.reply.value.trim();
+    if (!reply) return toast('Escribe tu respuesta', 'error');
+    save(form.closest('[data-review]').dataset.review, 'reply', { reply }, 'Respuesta publicada');
+  };
+}

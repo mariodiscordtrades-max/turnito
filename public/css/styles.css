@@ -900,3 +900,32 @@ body[data-modo='oscuro'] :is(.stars-off, .star-pick label:not(.on)) { color: #4a
 .appt-sena .badge { margin: 0; }
 .dep-settings .dep-fields { display: grid; gap: 0 14px; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); margin-top: 12px; }
 .dep-settings .dep-fields[hidden] { display: none; }
+
+/* ── Reseñas: respuesta del dueño y pestaña del panel ── */
+.review-reply { margin-top: 12px; padding: 10px 12px; border-left: 3px solid var(--fuego, #ff4f2b); background: rgba(255, 79, 43, 0.07); border-radius: 0 10px 10px 0; font-size: 0.92rem; }
+.review-reply b { display: block; font-size: 0.8rem; margin-bottom: 2px; }
+.review-reply p { margin: 0; }
+.rv-summary { display: grid; grid-template-columns: auto 1fr; gap: 24px; align-items: center; margin-bottom: 14px; }
+.rv-avg { display: grid; justify-items: center; gap: 2px; min-width: 110px; }
+.rv-avg b { font: 800 2.6rem/1 var(--font-display, inherit); }
+.rv-bars { display: grid; gap: 6px; }
+.rv-bar { display: grid; grid-template-columns: 36px 1fr 28px; gap: 10px; align-items: center; font-size: 0.85rem; }
+.rv-bar i { height: 8px; border-radius: 99px; background: rgba(127, 127, 127, 0.18); overflow: hidden; }
+.rv-bar em { display: block; height: 100%; background: #f5a623; border-radius: inherit; }
+.rv-bar span:last-child { text-align: right; color: var(--muted); }
+.rv-list { display: grid; gap: 12px; margin-top: 14px; }
+.rv-item { background: var(--card, #fff); border: 1px solid var(--line); border-radius: 14px; padding: 14px 16px; }
+.rv-item.is-hidden { opacity: 0.75; border-style: dashed; }
+.rv-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px; }
+.rv-text { margin: 8px 0 0; }
+.rv-flag { margin: 8px 0 0; color: var(--muted); }
+.rv-reply { margin-top: 10px; padding: 10px 12px; border-left: 3px solid var(--brand, #ff4f2b); background: rgba(127, 127, 127, 0.08); border-radius: 0 10px 10px 0; font-size: 0.92rem; }
+.rv-reply b { font-size: 0.8rem; }
+.rv-reply p { margin: 2px 0 0; }
+.rv-form { margin-top: 10px; display: grid; gap: 8px; }
+.rv-form[hidden], .rv-actions[hidden] { display: none; }
+.rv-form textarea { width: 100%; }
+.rv-actions { margin-top: 10px; }
+@media (max-width: 560px) {
+  .rv-summary { grid-template-columns: 1fr; gap: 14px; }
+}

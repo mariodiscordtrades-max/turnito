@@ -513,7 +513,16 @@ const shortName = (name) => {
   const [first = '', second = ''] = String(name).trim().split(/\s+/);
   return second ? `${first} ${second[0].toUpperCase()}.` : first;
 };
-const publicReview = (r) => ({ stars: r.stars, comment: r.comment, name: shortName(r.client_name), service: r.service_name, at: r.created_at });
+const publicReview = (r) => ({
+  stars: r.stars,
+  comment: r.hidden ? '' : r.comment,
+  hidden: !!r.hidden,
+  name: shortName(r.client_name),
+  service: r.service_name,
+  at: r.created_at,
+  reply: r.reply || '',
+  replyAt: r.reply_at || null,
+});
 
 /**
  * Tasa con la que se muestran los bolívares: la del BCV (dólar o euro) si el negocio eligió la automática,
@@ -679,7 +688,7 @@ function appointmentView(a, biz, review = null) {
           pagoMovil: a.deposit_status !== 'pagado' ? pagoMovilOf(biz) : null,
         }
       : null,
-    review: review ? { stars: review.stars, comment: review.comment } : null,
+    review: review ? { stars: review.stars, comment: review.comment, reply: review.reply || '' } : null,
     canReview: !review && reviewOpen(a, biz),
     business: publicBusiness(biz),
   };
@@ -841,7 +850,7 @@ app.get('/api/appointments/:code', async (req, res) => {
   const a = (await one(req.q, 'SELECT * FROM appointments WHERE code = $1', [String(req.params.code)])) ?? fail(404, 'No encontramos esta cita');
   const [b, review] = await Promise.all([
     one(req.q, 'SELECT * FROM businesses WHERE id = $1', [a.business_id]),
-    one(req.q, 'SELECT stars, comment FROM reviews WHERE appointment_id = $1', [a.id]),
+    one(req.q, 'SELECT stars, comment, reply FROM reviews WHERE appointment_id = $1', [a.id]),
   ]);
   res.json({ appointment: appointmentView(a, b, review) });
 });
@@ -855,7 +864,7 @@ app.post('/api/appointments/lookup', async (req, res) => {
   const bizIds = [...new Set(rows.map((a) => a.business_id))];
   const [bizRows, reviews] = await Promise.all([
     bizIds.length ? req.q('SELECT * FROM businesses WHERE id = ANY($1::int[])', [bizIds]) : [],
-    rows.length ? req.q('SELECT appointment_id, stars, comment FROM reviews WHERE appointment_id = ANY($1::int[])', [rows.map((a) => a.id)]) : [],
+    rows.length ? req.q('SELECT appointment_id, stars, comment, reply FROM reviews WHERE appointment_id = ANY($1::int[])', [rows.map((a) => a.id)]) : [],
   ]);
   const biz = new Map(bizRows.map((b) => [b.id, b]));
   const rev = new Map(reviews.map((r) => [r.appointment_id, r]));
@@ -912,6 +921,52 @@ app.post('/api/appointments/:code/cancel', async (req, res) => {
   );
   if (!updated) fail(409, 'Esta cita ya no se puede cancelar');
   res.json({ appointment: appointmentView(updated, b) });
+});
+
+// ---------- Reseñas en el panel: ver, responder y ocultar comentarios ----------
+
+app.get('/api/my/reviews', requireBusiness, async (req, res) => {
+  const rows = await req.q('SELECT * FROM reviews WHERE business_id = $1 ORDER BY created_at DESC LIMIT 500', [req.biz.id]);
+  const dist = [0, 0, 0, 0, 0];
+  for (const r of rows) dist[r.stars - 1]++;
+  res.json({
+    summary: { count: req.biz.rating_count, avg: req.biz.rating_count ? Math.round((req.biz.rating_sum / req.biz.rating_count) * 10) / 10 : null, dist },
+    reviews: rows.map((r) => ({
+      id: r.id,
+      stars: r.stars,
+      comment: r.comment,
+      clientName: r.client_name,
+      serviceName: r.service_name,
+      at: r.created_at,
+      reply: r.reply,
+      replyAt: r.reply_at,
+      hidden: !!r.hidden,
+      hiddenReason: r.hidden_reason,
+    })),
+  });
+});
+
+app.put('/api/my/reviews/:id/reply', requireBusiness, async (req, res) => {
+  const reply = text(req.body.reply, { field: 'La respuesta', max: 500 });
+  const [r] = await req.q(
+    'UPDATE reviews SET reply = $3, reply_at = $4 WHERE id = $1 AND business_id = $2 RETURNING id',
+    [toId(req.params.id), req.biz.id, reply, reply ? Date.now() : null],
+  );
+  if (!r) fail(404, 'No encontramos esta reseña');
+  res.json({ ok: true });
+});
+
+// Ocultar un comentario ofensivo o falso: el texto deja de verse, pero las estrellas siguen contando
+// en el promedio (así nadie puede «limpiar» su calificación escondiendo las malas).
+app.post('/api/my/reviews/:id/hide', requireBusiness, async (req, res) => {
+  const hidden = req.body.hidden === true;
+  const reason = hidden ? text(req.body.reason, { field: 'El motivo', max: 200 }) : '';
+  const [r] = await req.q(
+    'UPDATE reviews SET hidden = $3, hidden_reason = $4 WHERE id = $1 AND business_id = $2 RETURNING id',
+    [toId(req.params.id), req.biz.id, hidden ? 1 : 0, reason],
+  );
+  if (!r) fail(404, 'No encontramos esta reseña');
+  res.json({ ok: true });
 });
 
 // ---------- Seña por Pago Móvil (opcional, cada negocio decide) ----------
@@ -1086,7 +1141,30 @@ async function runReminders(q) {
     });
     sent += r.sent;
   }
-  return { checked: rows.length, sent };
+
+  // «¿Cómo te fue?»: entre 1 y 24 horas después de terminar la cita (bit 4 de «reminded»).
+  const done = await q(
+    `SELECT a.*, b.country, b.name AS biz_name FROM appointments a
+     JOIN businesses b ON b.id = a.business_id
+     WHERE a.status IN ('confirmada', 'completada') AND (a.reminded & 4) = 0 AND a.date BETWEEN $1 AND $2
+       AND NOT EXISTS (SELECT 1 FROM reviews r WHERE r.appointment_id = a.id)
+       AND EXISTS (SELECT 1 FROM client_push c WHERE c.appointment_id = a.id)`,
+    [addDays(today, -2), addDays(today, 1)],
+  );
+  for (const a of done) {
+    const since = -minutesUntil({ date: a.date, start_min: a.end_min }, a.country); // minutos desde que terminó
+    if (since < 60) continue;
+    const [claimed] = await q('UPDATE appointments SET reminded = reminded | 4 WHERE id = $1 AND (reminded & 4) = 0 RETURNING id', [a.id]);
+    if (!claimed || since > 24 * 60) continue; // muy tarde: se marca y no se envía
+    const r = await notifyClient(q, a.id, {
+      title: `¿Cómo te fue en ${a.biz_name}?`,
+      body: `Deja tus estrellas por tu ${a.service_name}. Te toma 10 segundos.`,
+      url: `/reserva?c=${encodeURIComponent(a.code)}#resena`,
+      tag: `resena-${a.code}`,
+    });
+    sent += r.sent;
+  }
+  return { checked: rows.length + done.length, sent };
 }
 
 let remindersAt = 0;

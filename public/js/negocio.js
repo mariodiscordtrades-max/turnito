@@ -389,6 +389,7 @@ function reviewsBlock(b) {
           <div class="review-top">${starsText(r.stars)}<span class="muted small">${esc(when(r.at))}</span></div>
           ${r.comment ? `<p>${esc(r.comment)}</p>` : ''}
           <div class="small review-who"><b>${esc(r.name)}</b>${r.service ? ` · ${esc(r.service)}` : ''}</div>
+          ${r.reply ? `<div class="review-reply"><b>Respuesta de ${esc(b.name)}</b><p>${esc(r.reply)}</p></div>` : ''}
         </article>`,
           )
           .join('')}
