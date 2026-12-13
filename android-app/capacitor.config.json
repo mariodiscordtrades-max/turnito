@@ -4,13 +4,23 @@
   "webDir": "www",
   "server": {
     "url": "https://veniapp.vercel.app/panel",
-    "allowNavigation": ["veniapp.vercel.app", "turnito-eta.vercel.app"],
+    "allowNavigation": [
+      "veniapp.vercel.app",
+      "turnito-eta.vercel.app"
+    ],
     "errorPath": "offline.html"
   },
   "android": {
     "backgroundColor": "#140B2B"
   },
   "plugins": {
-    "PushNotifications": { "presentationOptions": ["badge", "sound", "alert"] }
-  }
+    "PushNotifications": {
+      "presentationOptions": [
+        "badge",
+        "sound",
+        "alert"
+      ]
+    }
+  },
+  "appendUserAgent": "VeniApp/5"
 }

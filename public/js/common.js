@@ -446,3 +446,50 @@ export function rebookUrl(a) {
 
 /** Celular venezolano bonito: 04141234567 → 0414-1234567. */
 export const vePhone = (p) => String(p || '').replace(/^(\d{4})(\d{7})$/, '$1-$2');
+
+/**
+ * Dentro de la app de Android: si la versión es vieja, pide actualizar.
+ * Bajo la mínima, pantalla que no se puede cerrar; bajo la última, un aviso que se puede dejar para después.
+ */
+(function appUpdateGate() {
+  if (!window.Capacitor?.isNativePlatform?.()) return;
+  const mine = Number(navigator.userAgent.match(/VeniApp\/(\d+)/)?.[1] || 4); // 1.3 o antes no lo dicen
+  fetch('/api/app-version')
+    .then((r) => (r.ok ? r.json() : null))
+    .then((v) => {
+      if (!v || mine >= v.latest) return;
+      const must = mine < v.min;
+      if (!must) {
+        try {
+          if (localStorage.getItem('turnito:actualizar') === new Date().toISOString().slice(0, 10)) return;
+        } catch {}
+      }
+      const el = document.createElement('div');
+      el.className = `app-update ${must ? 'must' : ''}`;
+      el.setAttribute('role', 'dialog');
+      el.setAttribute('aria-modal', 'true');
+      el.setAttribute('aria-labelledby', 'app-update-title');
+      el.innerHTML = `
+        <div class="app-update-card">
+          <div class="app-update-ico" aria-hidden="true">↻</div>
+          <h2 id="app-update-title">${must ? 'Actualiza Vení para seguir' : 'Hay una versión nueva de Vení'}</h2>
+          <p>${must ? 'Esta versión de la app ya no funciona bien. Descarga la nueva (' : 'Trae mejoras y arreglos. Descarga la versión '}<b>${v.name}</b>${must ? '): se instala encima y no pierdes nada.' : '; se instala encima y no pierdes nada.'}</p>
+          <ol class="app-update-steps">
+            <li>Toca <b>Descargar</b>.</li>
+            <li>Abre el archivo descargado y toca <b>Instalar</b> (si Android pregunta, permite instalar desde tu navegador).</li>
+            <li>Vuelve a abrir Vení.</li>
+          </ol>
+          <a class="btn btn-block" href="${v.url}" target="_blank" rel="noopener">Descargar Vení ${v.name}</a>
+          ${must ? '' : '<button type="button" class="btn btn-ghost btn-block" data-later>Más tarde</button>'}
+        </div>`;
+      document.body.append(el);
+      if (must) document.documentElement.style.overflow = 'hidden';
+      el.querySelector('[data-later]')?.addEventListener('click', () => {
+        try {
+          localStorage.setItem('turnito:actualizar', new Date().toISOString().slice(0, 10));
+        } catch {}
+        el.remove();
+      });
+    })
+    .catch(() => {});
+})();
