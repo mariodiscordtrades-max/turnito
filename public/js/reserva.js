@@ -1,3 +1,4 @@
+import { compressImage } from './common.js';
 import { $, api, esc, priceHtml, fmtTime, longDate, titleDate, waLink, toast, renderNav, params, CHECK, confetti, applyStyle, busy, starsText, rememberCode, rebookUrl, vePhone, money, bs } from './common.js';
 
 renderNav();
@@ -144,6 +145,8 @@ function reviewCard(a) {
       <h2>Tu reseña</h2>
       <div class="review-mine">${starsText(a.review.stars)}</div>
       ${a.review.comment ? `<p>${esc(a.review.comment)}</p>` : ''}
+      ${a.review.photos?.length ? `<div class="review-photos">${a.review.photos.map((p) => `<img class="review-photo" src="${esc(p.url)}" alt="Tu foto" loading="lazy" width="${p.w}" height="${p.h}">`).join('')}</div>` : ''}
+      ${a.review.canAddPhotos ? `<label class="btn btn-ghost btn-sm photo-add">📷 ${a.review.photos?.length ? 'Agregar otra foto' : 'Agregar fotos de tu resultado'}<input type="file" accept="image/*" multiple hidden id="review-photo-input"></label>` : ''}
       ${a.review.reply ? `<div class="review-reply"><b>Respuesta de ${esc(a.business.name)}</b><p>${esc(a.review.reply)}</p></div>` : ''}
       <p class="muted small">¡Gracias! Ya se ve en la página de ${esc(a.business.name)}.</p>
     </div>`;
@@ -162,6 +165,12 @@ function reviewCard(a) {
         <label for="r-comment">Comentario <span class="muted">(opcional)</span></label>
         <textarea id="r-comment" name="comment" rows="3" maxlength="500" placeholder="¿Qué te gustó? ¿Qué mejorarías?"></textarea>
       </div>
+      <div class="field">
+        <label class="photo-pick">📷 Fotos de tu resultado <span class="muted">(opcional, hasta 3)</span>
+          <input type="file" name="photos" accept="image/*" multiple>
+        </label>
+        <div class="photo-preview" id="photo-preview"></div>
+      </div>
       <div id="review-error"></div>
       <button class="btn btn-block" type="submit">Publicar reseña</button>
     </form>`;
@@ -176,6 +185,11 @@ function bindReview(a) {
     $('#star-hint').textContent = n ? STAR_HINT[n] : 'Toca las estrellas';
   };
   pick.addEventListener('change', () => paint(Number(form.stars.value)));
+  form.photos.addEventListener('change', () => {
+    const files = [...form.photos.files].slice(0, 3);
+    $('#photo-preview').innerHTML = files.map((f) => `<img src="${URL.createObjectURL(f)}" alt="">`).join('');
+    if (form.photos.files.length > 3) toast('Solo se suben las primeras 3 fotos.');
+  });
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const stars = Number(form.stars.value);
@@ -190,7 +204,9 @@ function bindReview(a) {
         method: 'POST',
         body: { stars, comment: form.comment.value },
       });
-      render(appointment);
+      const files = [...form.photos.files].slice(0, 3);
+      const after = files.length ? await uploadReviewPhotos(a.code, files) : null;
+      render(after ?? appointment);
       toast('¡Gracias por tu reseña!');
     } catch (ex) {
       restore();
@@ -379,3 +395,39 @@ async function remindOff(a) {
   else endpoint = (await (await navigator.serviceWorker.getRegistration('/'))?.pushManager.getSubscription())?.endpoint || '';
   if (endpoint) await api(`/api/appointments/${encodeURIComponent(a.code)}/remind`, { method: 'DELETE', body: { endpoint } });
 }
+
+/** Sube las fotos de la reseña una por una (ya comprimidas). Devuelve la cita actualizada o null. */
+async function uploadReviewPhotos(code, files) {
+  let last = null;
+  for (const file of files) {
+    try {
+      const { blob, width, height } = await compressImage(file, { maxSide: 1400 });
+      const res = await fetch(`/api/appointments/${encodeURIComponent(code)}/review/photo?w=${width}&h=${height}`, {
+        method: 'POST',
+        headers: { 'Content-Type': blob.type },
+        body: blob,
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || 'No se pudo subir la foto.');
+      last = data.appointment;
+    } catch (err) {
+      toast(err.message, 'error');
+      break;
+    }
+  }
+  return last;
+}
+
+// «Agregar fotos» cuando la reseña ya está publicada.
+document.addEventListener('change', async (e) => {
+  if (e.target.id !== 'review-photo-input') return;
+  const code = params.get('c');
+  const label = e.target.closest('label');
+  label.classList.add('busy');
+  const after = await uploadReviewPhotos(code, [...e.target.files].slice(0, 3));
+  label.classList.remove('busy');
+  if (after) {
+    render(after);
+    toast('¡Foto agregada!');
+  }
+});

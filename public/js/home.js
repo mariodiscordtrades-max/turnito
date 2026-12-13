@@ -1,10 +1,11 @@
-import { $, api, esc, priceHtml, avatarHtml, coverHtml, renderNav, params, skeletonCards, ratingHtml } from './common.js';
+import { $, api, esc, priceHtml, avatarHtml, coverHtml, renderNav, params, skeletonCards, ratingHtml, toast } from './common.js';
 
 renderNav();
 
 const form = $('#search');
 const results = $('#results');
 let category = params.get('categoria') || '';
+let near = null; // { lat, lng } redondeados a ~1 km; nunca van en la dirección de la página
 form.q.value = params.get('q') || '';
 form.city.value = params.get('ciudad') || '';
 
@@ -41,8 +42,11 @@ async function search() {
 
   results.innerHTML = skeletonCards(3);
   try {
-    const { businesses } = await api(`/api/businesses?${new URLSearchParams({ q, city, category })}`);
-    $('#results-title').textContent = q || city || category ? 'Resultados' : 'Negocios en Vení';
+    const query = { q, city, category };
+    if (near) Object.assign(query, { lat: near.lat, lng: near.lng });
+    const { businesses } = await api(`/api/businesses?${new URLSearchParams(query)}`);
+    $('#results-title').textContent = near ? 'Cerca de ti' : q || city || category ? 'Resultados' : 'Negocios en Vení';
+    if (near && !businesses.some((b) => b.km != null)) toast('Todavía ningún negocio de esta lista marcó su ubicación. Te mostramos todos.');
     $('#results-count').textContent = businesses.length ? `${businesses.length} ${businesses.length === 1 ? 'negocio' : 'negocios'}` : '';
     results.innerHTML = businesses.length
       ? businesses.map(card).join('')
@@ -60,11 +64,40 @@ function card(b, i) {
         <h3>${esc(b.name)}</h3>
         ${ratingHtml(b.rating)}
         <div class="biz-meta">${esc(b.categoryLabel)} · ${esc(b.city)}, ${esc(b.countryName)}</div>
+        ${b.km != null ? `<div class="biz-km">📍 a ${b.km < 1 ? `${Math.max(100, Math.round(b.km * 10) * 100)} m` : `${b.km.toLocaleString('es', { maximumFractionDigits: 1 })} km`}</div>` : ''}
         ${b.minPrice != null ? `<div class="biz-price">Desde ${priceHtml(b.minPrice, b)}</div>` : ''}
         ${b.paymentMethods.length ? `<div class="biz-meta small" style="margin-top:4px">${b.paymentMethods.map((p) => esc(p.label)).join(' · ')}</div>` : ''}
       </div>
     </a>`;
 }
+
+// «Cerca de mí»: pide la ubicación solo al tocar el botón; se manda redondeada y no se guarda.
+const nearBtn = $('#near-btn');
+nearBtn?.addEventListener('click', () => {
+  if (near) {
+    near = null;
+    nearBtn.classList.remove('on');
+    nearBtn.setAttribute('aria-pressed', 'false');
+    return search();
+  }
+  if (!navigator.geolocation) return toast('Tu navegador no deja ver la ubicación.', 'error');
+  nearBtn.classList.add('busy');
+  navigator.geolocation.getCurrentPosition(
+    (pos) => {
+      nearBtn.classList.remove('busy');
+      near = { lat: Math.round(pos.coords.latitude * 100) / 100, lng: Math.round(pos.coords.longitude * 100) / 100 };
+      nearBtn.classList.add('on');
+      nearBtn.setAttribute('aria-pressed', 'true');
+      form.city.value = ''; // la ciudad escrita ya no hace falta: ordena por distancia
+      search().then(() => $('#resultados').scrollIntoView({ behavior: 'smooth', block: 'start' }));
+    },
+    (err) => {
+      nearBtn.classList.remove('busy');
+      toast(err.code === 1 ? 'Para ver los negocios cercanos, permite la ubicación en tu navegador.' : 'No pudimos saber dónde estás. Intenta de nuevo.', 'error');
+    },
+    { enableHighAccuracy: false, timeout: 12000, maximumAge: 10 * 60 * 1000 },
+  );
+});
 
 loadCategories().catch(() => {});
 // Si llegaron desde la pestaña «Negocios» (/#resultados), bajamos a la lista cuando ya está cargada.

@@ -52,7 +52,7 @@ export const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'strict-origin-when-cross-origin',
-  'Permissions-Policy': 'camera=(), microphone=(self), geolocation=(), payment=()',
+  'Permissions-Policy': 'camera=(), microphone=(self), geolocation=(self), payment=()',
 };
 app.use((req, res, next) => {
   res.set(SECURITY_HEADERS);
@@ -192,7 +192,7 @@ app.use('/uploads', express.static(uploadsDir, { maxAge: '365d', immutable: true
 // (un formulario de otro sitio no puede enviar JSON sin permiso CORS).
 app.use('/api', (req, res, next) => {
   // Las fotos llegan como imagen; un formulario de otro sitio tampoco puede enviar ese tipo sin permiso CORS.
-  const isUpload = req.method === 'POST' && req.path === '/my/images' && req.is(['image/webp', 'image/jpeg', 'image/png']);
+  const isUpload = req.method === 'POST' && (req.path === '/my/images' || /^\/appointments\/[^/]+\/review\/photo$/.test(req.path)) && req.is(['image/webp', 'image/jpeg', 'image/png']);
   if (req.method !== 'GET' && !req.is('application/json') && !isUpload) {
     return res.status(415).json({ error: 'Formato no soportado' });
   }
@@ -354,6 +354,8 @@ const LIMITS = {
   forgotEmail: [3, 60 * MIN], // enlaces a un mismo correo (que nadie llene el buzón de otro)
   resetIp: [20, 15 * MIN],
   uploads: [60, 60 * MIN], // fotos subidas por un mismo negocio
+  reviewPhotos: [12, 60 * MIN], // fotos de reseñas desde una misma IP
+  views: [120, 60 * MIN], // visitas contadas desde una misma IP
 };
 
 /** Id numérico válido para Postgres (int4) o 0, que nunca existe. */
@@ -497,6 +499,7 @@ function publicBusiness(b) {
     style: styleOf(b.style),
     rating: b.rating_count ? { avg: Math.round((b.rating_sum / b.rating_count) * 10) / 10, count: b.rating_count } : null,
     deposit: depositPublic(b),
+    location: b.lat != null && b.lng != null ? { lat: b.lat, lng: b.lng } : null,
   };
 }
 
@@ -513,9 +516,18 @@ const shortName = (name) => {
   const [first = '', second = ''] = String(name).trim().split(/\s+/);
   return second ? `${first} ${second[0].toUpperCase()}.` : first;
 };
+const reviewPhotos = (r) => {
+  try {
+    const list = JSON.parse(r.photos || '[]');
+    return Array.isArray(list) ? list : [];
+  } catch {
+    return [];
+  }
+};
 const publicReview = (r) => ({
   stars: r.stars,
   comment: r.hidden ? '' : r.comment,
+  photos: r.hidden ? [] : reviewPhotos(r),
   hidden: !!r.hidden,
   name: shortName(r.client_name),
   service: r.service_name,
@@ -688,7 +700,9 @@ function appointmentView(a, biz, review = null) {
           pagoMovil: a.deposit_status !== 'pagado' ? pagoMovilOf(biz) : null,
         }
       : null,
-    review: review ? { stars: review.stars, comment: review.comment, reply: review.reply || '' } : null,
+    review: review
+      ? { stars: review.stars, comment: review.comment, reply: review.reply || '', photos: reviewPhotos(review), canAddPhotos: reviewPhotos(review).length < MAX_REVIEW_PHOTOS && Date.now() - (review.created_at || 0) < REVIEW_PHOTO_WINDOW }
+      : null,
     canReview: !review && reviewOpen(a, biz),
     business: publicBusiness(biz),
   };
@@ -729,22 +743,35 @@ app.get('/api/businesses', async (req, res) => {
   const city = norm(String(req.query.city ?? '').trim().slice(0, 60));
   const category = String(req.query.category ?? '');
   const like = (s) => `%${s.replace(/[\\%_]/g, '')}%`;
+  // «Cerca de mí»: el navegador manda su ubicación redondeada (~1 km), nunca la exacta.
+  const lat = Number(req.query.lat);
+  const lng = Number(req.query.lng);
+  const near = Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 && req.query.lat !== '' && req.query.lng !== '';
+  const nlat = near ? Math.round(lat * 100) / 100 : 0;
+  const nlng = near ? Math.round(lng * 100) / 100 : 0;
+  const kx = Math.cos((nlat * Math.PI) / 180); // los grados de longitud se achican lejos del ecuador
 
   const rows = await req.q(
     `SELECT b.*,
-       (SELECT MIN(price) FROM services s WHERE s.business_id = b.id AND s.active = 1 AND s.deleted = 0) AS min_price
+       (SELECT MIN(price) FROM services s WHERE s.business_id = b.id AND s.active = 1 AND s.deleted = 0) AS min_price,
+       CASE WHEN $6 AND b.lat IS NOT NULL THEN 111.32 * SQRT(POWER(b.lat - $7, 2) + POWER((b.lng - $8) * $9, 2)) END AS km
      FROM businesses b
      WHERE EXISTS (SELECT 1 FROM services s WHERE s.business_id = b.id AND s.active = 1 AND s.deleted = 0)
        AND ($1 = '' OR b.search_doc LIKE $2)
        AND ($3 = '' OR b.city_norm LIKE $4)
        AND ($5 = '' OR b.category = $5)
-     ORDER BY b.created_at DESC
+     ORDER BY CASE WHEN $6 THEN (CASE WHEN b.lat IS NULL THEN 1 ELSE 0 END) END,
+       CASE WHEN $6 THEN 111.32 * SQRT(POWER(b.lat - $7, 2) + POWER((b.lng - $8) * $9, 2)) END,
+       b.created_at DESC
      LIMIT 60`,
-    [q, like(q), city, like(city), category],
+    [q, like(q), city, like(city), category, near, nlat, nlng, kx],
   );
 
   publicCache(res, 60, 600);
-  res.json({ businesses: rows.map((b) => ({ ...publicBusiness(b), minPrice: b.min_price })) });
+  res.json({
+    near,
+    businesses: rows.map((b) => ({ ...publicBusiness(b), minPrice: b.min_price, km: b.km != null ? Math.round(Number(b.km) * 10) / 10 : null })),
+  });
 });
 
 app.get('/api/businesses/:slug', async (req, res) => {
@@ -850,7 +877,7 @@ app.get('/api/appointments/:code', async (req, res) => {
   const a = (await one(req.q, 'SELECT * FROM appointments WHERE code = $1', [String(req.params.code)])) ?? fail(404, 'No encontramos esta cita');
   const [b, review] = await Promise.all([
     one(req.q, 'SELECT * FROM businesses WHERE id = $1', [a.business_id]),
-    one(req.q, 'SELECT stars, comment, reply FROM reviews WHERE appointment_id = $1', [a.id]),
+    one(req.q, 'SELECT stars, comment, reply, photos, created_at FROM reviews WHERE appointment_id = $1', [a.id]),
   ]);
   res.json({ appointment: appointmentView(a, b, review) });
 });
@@ -923,6 +950,83 @@ app.post('/api/appointments/:code/cancel', async (req, res) => {
   res.json({ appointment: appointmentView(updated, b) });
 });
 
+// ---------- Ubicación del local, fotos de reseñas y visitas a la página ----------
+
+// El dueño guarda dónde queda su local (desde su celular estando allí, o pegando un enlace de Google Maps).
+app.put('/api/my/location', requireBusiness, async (req, res) => {
+  let lat = null;
+  let lng = null;
+  if (req.body.lat != null || req.body.lng != null) {
+    lat = Number(req.body.lat);
+    lng = Number(req.body.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180 || (lat === 0 && lng === 0)) fail(400, 'Esa ubicación no es válida');
+    lat = Math.round(lat * 1e5) / 1e5; // ~1 m: suficiente para el mapa
+    lng = Math.round(lng * 1e5) / 1e5;
+  }
+  const [b] = await req.q('UPDATE businesses SET lat = $2, lng = $3 WHERE id = $1 RETURNING *', [req.biz.id, lat, lng]);
+  res.json({ business: ownerBusiness(b) });
+});
+
+const MAX_REVIEW_PHOTOS = 3;
+const REVIEW_PHOTO_WINDOW = 7 * 24 * 60 * 60 * 1000; // se pueden agregar fotos hasta 7 días después de opinar
+
+// El cliente agrega una foto a su reseña (con el código de su cita, sin cuenta).
+app.post(
+  '/api/appointments/:code/review/photo',
+  express.raw({ type: ['image/webp', 'image/jpeg', 'image/png'], limit: '3mb' }),
+  async (req, res) => {
+    if (!storageEnabled) fail(503, 'Las fotos todavía no están activadas en este sitio.');
+    await limit(req, 'reviewPhotos', clientIp(req), ...LIMITS.reviewPhotos, 'Subiste muchas fotos seguidas. Espera un rato.');
+    const a = (await one(req.q, 'SELECT * FROM appointments WHERE code = $1', [String(req.params.code)])) ?? fail(404, 'No encontramos esta cita');
+    const type = sniffImage(req.body);
+    if (!type) fail(400, 'Ese archivo no es una imagen JPG, PNG o WebP.');
+    const width = int(req.query.w, { field: 'El ancho de la foto', min: 1, max: 10000 });
+    const height = int(req.query.h, { field: 'El alto de la foto', min: 1, max: 10000 });
+    const r0 = (await one(req.q, 'SELECT * FROM reviews WHERE appointment_id = $1', [a.id])) ?? fail(409, 'Primero deja tus estrellas');
+    if (Date.now() - r0.created_at > REVIEW_PHOTO_WINDOW) fail(409, 'Ya pasó el plazo para agregar fotos a esta reseña');
+    if (reviewPhotos(r0).length >= MAX_REVIEW_PHOTOS) fail(400, `Puedes subir hasta ${MAX_REVIEW_PHOTOS} fotos`);
+
+    const url = await saveImage(`b${a.business_id}/reviews`, req.body, type);
+    let biz;
+    try {
+      biz = await req.tx(async (q) => {
+        const [r] = await q('SELECT * FROM reviews WHERE id = $1 FOR UPDATE', [r0.id]);
+        const list = reviewPhotos(r);
+        if (list.length >= MAX_REVIEW_PHOTOS) fail(400, `Puedes subir hasta ${MAX_REVIEW_PHOTOS} fotos`);
+        list.push({ url, w: width, h: height });
+        await q('UPDATE reviews SET photos = $2 WHERE id = $1', [r.id, JSON.stringify(list)]);
+        return one(q, 'SELECT * FROM businesses WHERE id = $1', [a.business_id]);
+      });
+    } catch (err) {
+      await deleteImage(url);
+      throw err;
+    }
+    waitUntil(purgeCache(bizTag(biz.owner_id)));
+    const review = await one(req.q, 'SELECT * FROM reviews WHERE id = $1', [r0.id]);
+    res.status(201).json({ appointment: appointmentView(a, biz, review) });
+  },
+);
+
+// Visita a la página del negocio: la manda el navegador una vez cargada (la página en sí sale de la caché).
+const VIEW_SOURCES = ['instagram', 'whatsapp', 'google', 'facebook', 'tiktok', 'veni', 'directo', 'otro'];
+app.post('/api/businesses/:slug/view', async (req, res) => {
+  const b = await getBusinessBySlug(req.q, req.params.slug);
+  try {
+    await limit(req, 'views', clientIp(req), ...LIMITS.views);
+  } catch {
+    return res.json({ ok: true }); // pasado el límite no se cuenta, sin molestar a nadie
+  }
+  const source = VIEW_SOURCES.includes(req.body?.source) ? req.body.source : 'otro';
+  const first = req.body?.first === true ? 1 : 0;
+  const day = nowParts(COUNTRIES[b.country].tz).date;
+  await req.q(
+    `INSERT INTO page_views (business_id, day, source, views, visitors) VALUES ($1, $2, $3, 1, $4)
+     ON CONFLICT (business_id, day, source) DO UPDATE SET views = page_views.views + 1, visitors = page_views.visitors + EXCLUDED.visitors`,
+    [b.id, day, source, first],
+  );
+  res.json({ ok: true });
+});
+
 // ---------- Reseñas en el panel: ver, responder y ocultar comentarios ----------
 
 app.get('/api/my/reviews', requireBusiness, async (req, res) => {
@@ -942,6 +1046,7 @@ app.get('/api/my/reviews', requireBusiness, async (req, res) => {
       replyAt: r.reply_at,
       hidden: !!r.hidden,
       hiddenReason: r.hidden_reason,
+      photos: reviewPhotos(r),
     })),
   });
 });
@@ -1709,6 +1814,32 @@ app.get('/api/my/stats', requireBusiness, async (req, res) => {
       [...base, from, to],
     );
 
+  const viewsOf = (f, t) =>
+    req.q(
+      `SELECT source, SUM(views)::int AS views, SUM(visitors)::int AS visitors FROM page_views
+       WHERE business_id = $1 AND day BETWEEN $2 AND $3 GROUP BY source ORDER BY 3 DESC`,
+      [req.biz.id, f, t],
+    );
+  const [views, prevViews] = await Promise.all([viewsOf(from, to), viewsOf(pFrom, pTo)]);
+  const sumOf = (rows, k) => rows.reduce((n, r) => n + r[k], 0);
+  // Reservas en línea hechas en el mes, solo desde que se cuentan las visitas (si no, el % saldría inflado).
+  const tz = COUNTRIES[req.biz.country].tz;
+  const dayStart = (d) => {
+    const utc = Date.parse(`${d}T00:00:00Z`);
+    const local = new Date(new Date(utc).toLocaleString('en-US', { timeZone: tz })).getTime();
+    const asUtc = new Date(new Date(utc).toLocaleString('en-US', { timeZone: 'UTC' })).getTime();
+    return utc - (local - asUtc); // medianoche en la hora del negocio
+  };
+  const firstView = await one(req.q, 'SELECT MIN(day) AS d FROM page_views WHERE business_id = $1', [req.biz.id]);
+  const since = firstView?.d && firstView.d > from ? firstView.d : from;
+  const booked = firstView?.d
+    ? await one(
+        req.q,
+        `SELECT COUNT(*)::int AS n FROM appointments WHERE business_id = $1 AND source = 'web' AND created_at >= $2 AND created_at < $3`,
+        [req.biz.id, dayStart(since), dayStart(to) + 24 * 60 * 60 * 1000],
+      )
+    : { n: 0 };
+
   const [cur, before, services, staff, days, newClients, reviews] = await Promise.all([
     totals(from, to),
     totals(pFrom, pTo),
@@ -1762,7 +1893,13 @@ app.get('/api/my/stats', requireBusiness, async (req, res) => {
       reviews: reviews.n,
       rating: reviews.avg ? Math.round(reviews.avg * 10) / 10 : null,
     },
-    previous: { visits: b.visits, revenue: b.revenue },
+    previous: { visits: b.visits, revenue: b.revenue, visitors: sumOf(prevViews, 'visitors') },
+    page: {
+      views: sumOf(views, 'views'),
+      visitors: sumOf(views, 'visitors'),
+      bookings: booked.n,
+      sources: views.filter((r) => r.visitors || r.views).map((r) => ({ source: r.source, visitors: r.visitors, views: r.views })),
+    },
     services: services.map((r) => ({ name: r.k, count: r.n, revenue: Number(r.revenue) })),
     staff: staff.filter((r) => r.k).map((r) => ({ name: r.k, count: r.n, revenue: Number(r.revenue) })),
     byWeekday,

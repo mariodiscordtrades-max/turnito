@@ -43,6 +43,7 @@ async function init() {
   state.staff = data.staff ?? [];
   document.title = `${state.biz.name} — Agenda tu cita en Vení`;
   render(data.hours);
+  countView(slug);
 
   const pre = Number(params.get('servicio'));
   if (state.services.some((s) => s.id === pre)) {
@@ -52,6 +53,41 @@ async function init() {
     const chip = con && document.querySelector(`#staff-pick [data-staff="${con}"]`);
     if (chip) chip.click();
   }
+}
+
+/** Cuenta la visita (una persona = una vez al día) y de dónde llegó. No cuenta al dueño viendo su propia página. */
+function countView(slug) {
+  let seen = {};
+  try {
+    if (localStorage.getItem('turnito:miNegocio') === slug) return;
+    seen = JSON.parse(localStorage.getItem('turnito:vistas') || '{}');
+  } catch {}
+  const today = new Date().toISOString().slice(0, 10);
+  const first = seen[slug] !== today;
+  const tag = (params.get('utm_source') || params.get('ref') || '').toLowerCase();
+  let host = '';
+  try {
+    host = document.referrer ? new URL(document.referrer).hostname : '';
+  } catch {}
+  const from = `${tag} ${host}`;
+  const source = /instagram/.test(from) ? 'instagram'
+    : /whatsapp|wa\.me/.test(from) ? 'whatsapp'
+    : /google/.test(from) ? 'google'
+    : /facebook|fb\.|messenger/.test(from) ? 'facebook'
+    : /tiktok/.test(from) ? 'tiktok'
+    : host === location.hostname || /vercel\.app$/.test(host) ? 'veni'
+    : !host && !tag ? 'directo' : 'otro';
+  fetch(`/api/businesses/${encodeURIComponent(slug)}/view`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ source, first }),
+    keepalive: true,
+  }).catch(() => {});
+  try {
+    for (const k of Object.keys(seen)) if (seen[k] !== today) delete seen[k];
+    seen[slug] = today;
+    localStorage.setItem('turnito:vistas', JSON.stringify(seen));
+  } catch {}
 }
 
 function notFound() {
@@ -70,7 +106,9 @@ function render(hours) {
       return `<tr class="${wd === todayWd ? 'today' : ''}"><td>${WEEKDAYS[wd]}</td><td>${h ? `${fmtTime(h.open, b)} – ${fmtTime(h.close, b)}` : 'Cerrado'}</td></tr>`;
     })
     .join('');
-  const mapUrl = b.address ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${b.address}, ${b.city}, ${b.countryName}`)}` : null;
+  const mapUrl = b.location
+    ? `https://www.google.com/maps/search/?api=1&query=${b.location.lat},${b.location.lng}`
+    : b.address ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${b.address}, ${b.city}, ${b.countryName}`)}` : null;
 
   const g = state.gallery;
   const works = g.length
@@ -166,6 +204,12 @@ function render(hours) {
   $('.works-grid')?.addEventListener('click', (e) => {
     const btn = e.target.closest('.work');
     if (btn) openLightbox(state.gallery, Number(btn.dataset.i));
+  });
+  $('#resenas')?.addEventListener('click', (e) => {
+    const btn = e.target.closest('.review-photo');
+    if (!btn) return;
+    const r = state.reviews[Number(btn.dataset.review)];
+    openLightbox(r.photos.map((p) => ({ url: p.url, caption: `Foto de ${r.name}` })), Number(btn.dataset.j));
   });
 
   $('#svc-list').addEventListener('click', (e) => {
@@ -388,6 +432,7 @@ function reviewsBlock(b) {
         <article class="review reveal" style="--i:${Math.min(i, 5)}">
           <div class="review-top">${starsText(r.stars)}<span class="muted small">${esc(when(r.at))}</span></div>
           ${r.comment ? `<p>${esc(r.comment)}</p>` : ''}
+          ${r.photos?.length ? `<div class="review-photos">${r.photos.map((p, j) => `<button type="button" class="review-photo" data-review="${i}" data-j="${j}" aria-label="Ver foto ${j + 1} de ${esc(r.name)}"><img src="${esc(p.url)}" alt="" loading="lazy" width="${p.w}" height="${p.h}"></button>`).join('')}</div>` : ''}
           <div class="small review-who"><b>${esc(r.name)}</b>${r.service ? ` · ${esc(r.service)}` : ''}</div>
           ${r.reply ? `<div class="review-reply"><b>Respuesta de ${esc(b.name)}</b><p>${esc(r.reply)}</p></div>` : ''}
         </article>`,

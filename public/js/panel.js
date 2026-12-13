@@ -18,6 +18,9 @@ async function init() {
   state.user = me.user;
   state.biz = me.business;
   state.config = config;
+  try {
+    if (me.business?.slug) localStorage.setItem('turnito:miNegocio', me.business.slug); // tus propias visitas no cuentan
+  } catch {}
 
   $('#nav').innerHTML = `<a class="link" href="/">Buscar</a><button class="btn btn-ghost btn-sm" id="logout">Salir</button>`;
   $('#nav').prepend(window.veniTema.button());
@@ -2143,6 +2146,7 @@ async function renderPhotos(el, ticket) {
 async function renderProfile(el) {
   el.innerHTML = `
     <div class="card form-card">${businessForm(state.biz)}</div>
+    ${locationSettingsHtml()}
     ${depositSettingsHtml()}
     <div class="card form-card" style="margin-top:20px">
       <h3>Cambiar contraseña</h3>
@@ -2158,6 +2162,7 @@ async function renderProfile(el) {
       </form>
     </div>`;
   bindBusinessForm(false);
+  bindLocationSettings();
   bindDepositSettings();
   $('#pass-form').addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -2315,6 +2320,8 @@ const shiftMonth = (m, n) => {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
 };
 
+const SOURCE_LABEL = { instagram: 'Instagram', whatsapp: 'WhatsApp', google: 'Google', facebook: 'Facebook', tiktok: 'TikTok', veni: 'Desde Vení', directo: 'Enlace directo', otro: 'Otros' };
+
 async function renderStats(el, ticket) {
   const b = state.biz;
   const s = await api(`/api/my/stats${state.statsMonth ? `?month=${state.statsMonth}` : ''}`);
@@ -2392,6 +2399,17 @@ async function renderStats(el, ticket) {
           : ''
       }
       <div class="card reveal" style="--i:3">
+        <h3>Visitas a tu página</h3>
+        ${
+          s.page.visitors || s.page.views
+            ? `<div class="visits-top"><div><b>${s.page.visitors}</b><span>${s.page.visitors === 1 ? 'persona' : 'personas'} la vieron</span>${change(s.page.visitors, s.previous.visitors)}</div>
+               <div><b>${s.page.visitors ? Math.min(100, Math.round((s.page.bookings / s.page.visitors) * 100)) : 0}%</b><span>agendaron (${s.page.bookings} ${s.page.bookings === 1 ? 'reserva' : 'reservas'})</span></div></div>
+               ${bars(s.page.sources, { value: (r) => r.visitors || r.views, label: (r) => esc(SOURCE_LABEL[r.source] ?? r.source), sub: (r) => String(r.visitors) })}
+               <p class="muted small" style="margin:10px 0 0">${s.page.views} ${s.page.views === 1 ? 'visita' : 'visitas'} en total. Tus propias visitas no cuentan.</p>`
+            : '<p class="muted small">Todavía nadie abrió tu página este mes. Comparte tu enlace en tu Instagram y tus estados de WhatsApp.</p>'
+        }
+      </div>
+      <div class="card reveal" style="--i:4">
         <h3>Reservas y asistencia</h3>
         <ul class="stats-list">
           <li><span>Agendadas en línea</span><b>${t.online} de ${t.booked}</b></li>
@@ -2523,6 +2541,7 @@ async function renderReviews(el, ticket) {
       <div class="rv-top">${stars(r.stars)}<span class="muted small">${esc(when(r.at))}</span></div>
       <div class="small"><b>${esc(r.clientName)}</b>${r.serviceName ? ` · ${esc(r.serviceName)}` : ''}</div>
       ${r.comment ? `<p class="rv-text">${esc(r.comment)}</p>` : '<p class="muted small rv-text">Solo dejó estrellas.</p>'}
+      ${r.photos.length ? `<div class="review-photos">${r.photos.map((p) => `<a href="${esc(p.url)}" target="_blank" rel="noopener"><img class="review-photo" src="${esc(p.url)}" alt="Foto del cliente" loading="lazy"></a>`).join('')}</div>` : ''}
       ${r.hidden ? `<p class="rv-flag small">Comentario oculto${r.hiddenReason ? `: ${esc(r.hiddenReason)}` : ''}. Las estrellas siguen contando en tu promedio.</p>` : ''}
       ${r.reply ? `<div class="rv-reply"><b>Tu respuesta</b><p>${esc(r.reply)}</p></div>` : ''}
       <form class="rv-form" hidden>
@@ -2614,4 +2633,76 @@ async function renderReviews(el, ticket) {
     if (!reply) return toast('Escribe tu respuesta', 'error');
     save(form.closest('[data-review]').dataset.review, 'reply', { reply }, 'Respuesta publicada');
   };
+}
+
+// ---------- Ubicación del local (para «Cerca de mí» y el botón del mapa) ----------
+
+/** Saca las coordenadas de un enlace de Google Maps o de un texto «10.65, -71.63». */
+function coordsFrom(text) {
+  const s = decodeURIComponent(String(text || ''));
+  const m = s.match(/!3d(-?\d+\.\d+)!4d(-?\d+\.\d+)/) || s.match(/@(-?\d+\.\d+),\s*(-?\d+\.\d+)/) || s.match(/[?&](?:q|query|ll|destination)=(-?\d+\.\d+),\s*(-?\d+\.\d+)/) || s.match(/^\s*(-?\d{1,2}\.\d+)\s*,\s*(-?\d{1,3}\.\d+)\s*$/);
+  if (!m) return null;
+  const lat = Number(m[1]);
+  const lng = Number(m[2]);
+  return Math.abs(lat) <= 90 && Math.abs(lng) <= 180 ? { lat, lng } : null;
+}
+
+function locationSettingsHtml() {
+  const loc = state.biz.location;
+  return `
+    <div class="card reveal loc-card" id="loc-card">
+      <h3>Ubicación en el mapa</h3>
+      <p class="muted small">Con tu ubicación, apareces en «Cerca de mí» y el botón «Ver en el mapa» lleva justo a tu local.</p>
+      <p class="small loc-state">${loc ? `✅ Marcada · <a href="https://www.google.com/maps/search/?api=1&query=${loc.lat},${loc.lng}" target="_blank" rel="noopener">ver en Google Maps</a>` : '⚠️ Todavía no la marcaste.'}</p>
+      <div class="actions">
+        <button type="button" class="btn btn-sm" data-loc="here">📍 Estoy en mi local: usar mi ubicación</button>
+        ${loc ? '<button type="button" class="btn btn-ghost btn-sm" data-loc="clear">Quitar</button>' : ''}
+      </div>
+      <details class="loc-paste">
+        <summary class="small">O pega el enlace de Google Maps de tu local</summary>
+        <div class="loc-row"><input type="text" id="loc-link" placeholder="https://www.google.com/maps/place/…/@10.65,-71.63" autocomplete="off"><button type="button" class="btn btn-ghost btn-sm" data-loc="link">Guardar</button></div>
+        <p class="muted small">En Google Maps busca tu local, toca «Compartir» → «Copiar enlace». Si el enlace es corto (maps.app.goo.gl), ábrelo primero en el navegador y copia la dirección larga.</p>
+      </details>
+    </div>`;
+}
+
+function bindLocationSettings() {
+  const card = $('#loc-card');
+  if (!card) return;
+  const save = async (body, msg) => {
+    try {
+      const { business } = await api('/api/my/location', { method: 'PUT', body });
+      state.biz = business;
+      card.outerHTML = locationSettingsHtml();
+      bindLocationSettings();
+      toast(msg, 'ok');
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  };
+  card.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-loc]');
+    if (!btn) return;
+    const act = btn.dataset.loc;
+    if (act === 'clear') return save({ lat: null, lng: null }, 'Ubicación quitada');
+    if (act === 'link') {
+      const c = coordsFrom($('#loc-link').value);
+      if (!c) return toast('No encontramos la ubicación en ese enlace. Prueba con el enlace largo de Google Maps.', 'error');
+      return save(c, 'Ubicación guardada');
+    }
+    if (!navigator.geolocation) return toast('Tu navegador no deja ver la ubicación.', 'error');
+    btn.disabled = true;
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        btn.disabled = false;
+        if (pos.coords.accuracy > 300 && !confirm(`La ubicación tiene un margen de unos ${Math.round(pos.coords.accuracy)} m. ¿Guardarla igual?`)) return;
+        save({ lat: pos.coords.latitude, lng: pos.coords.longitude }, 'Ubicación guardada');
+      },
+      (err) => {
+        btn.disabled = false;
+        toast(err.code === 1 ? 'Permite la ubicación en tu navegador para usar esta opción, o pega el enlace de Google Maps.' : 'No pudimos saber dónde estás. Intenta de nuevo.', 'error');
+      },
+      { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
+    );
+  });
 }
