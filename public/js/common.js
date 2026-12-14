@@ -155,7 +155,7 @@ export function hue(name) {
   return h;
 }
 // Colores de la marca para los avatares sin foto (todos con buen contraste para letras blancas).
-const AVATAR_COLORS = ['#2a1458', '#e8461f', '#0b8a7c', '#5b2ea6', '#c2365c', '#b86e00', '#1f6f8b'];
+const AVATAR_COLORS = ['#2a1458', '#c8461a', '#0a7a6e', '#5b2ea6', '#c2365c', '#a85d00', '#1f6f8b']; // todos con contraste 4.5+ con letra blanca
 export const avatarStyle = (name) => `background:${AVATAR_COLORS[hue(name) % AVATAR_COLORS.length]}`;
 
 /** Avatar del negocio: su foto de perfil o, si no tiene, sus iniciales sobre un color. */
@@ -492,4 +492,31 @@ export const vePhone = (p) => String(p || '').replace(/^(\d{4})(\d{7})$/, '$1-$2
       });
     })
     .catch(() => {});
+})();
+
+// Aviso de cookies: Vení solo usa la cookie de sesión de los negocios (necesaria), así que es un aviso
+// para informar, no un permiso. Se muestra una vez por navegador; en la app no hace falta.
+(function cookieNotice() {
+  const KEY = 'turnito:cookies';
+  try {
+    if (window.Capacitor?.isNativePlatform?.() || localStorage.getItem(KEY)) return;
+  } catch {
+    return;
+  }
+  const show = () => {
+    const bar = document.createElement('div');
+    bar.className = 'cookie-bar';
+    bar.setAttribute('role', 'region');
+    bar.setAttribute('aria-label', 'Aviso de cookies');
+    bar.innerHTML =
+      '<p>Usamos solo las cookies necesarias para que Vení funcione, como mantener abierta la sesión de tu negocio. No usamos cookies de publicidad ni de estadísticas. <a href="/cookies">Política de cookies</a></p>' +
+      '<button type="button" class="btn btn-sm">Entendido</button>';
+    bar.querySelector('button').addEventListener('click', () => {
+      try { localStorage.setItem(KEY, new Date().toISOString().slice(0, 10)); } catch {}
+      bar.remove();
+    });
+    document.body.append(bar);
+  };
+  if (document.body) show();
+  else document.addEventListener('DOMContentLoaded', show);
 })();

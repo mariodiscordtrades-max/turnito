@@ -80,7 +80,7 @@ app.get('/.well-known/assetlinks.json', (req, res) => {
 // Privacidad, términos y cookies (textos en lib/legal.js). Iguales para todos: el CDN las guarda un día.
 app.get(LEGAL_PAGES.map((k) => `/${k}`), (req, res) => {
   res.set('Cache-Control', 'public, max-age=0, s-maxage=86400, stale-while-revalidate=604800');
-  res.type('html').send(legalPage(req.path.slice(1)));
+  res.type('html').send(legalPage(req.path.slice(1), APP_URL));
 });
 
 // Página de un negocio con la vista previa para WhatsApp/Instagram (va antes de los archivos estáticos).
