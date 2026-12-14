@@ -70,7 +70,8 @@ function countView(slug) {
     host = document.referrer ? new URL(document.referrer).hostname : '';
   } catch {}
   const from = `${tag} ${host}`;
-  const source = /instagram/.test(from) ? 'instagram'
+  const source = tag === 'qr' ? 'qr'
+    : /instagram/.test(from) ? 'instagram'
     : /whatsapp|wa\.me/.test(from) ? 'whatsapp'
     : /google/.test(from) ? 'google'
     : /facebook|fb\.|messenger/.test(from) ? 'facebook'

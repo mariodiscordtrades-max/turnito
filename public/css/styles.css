@@ -967,3 +967,12 @@ body[data-modo='oscuro'] :is(.stars-off, .star-pick label:not(.on)) { color: #4a
 .app-update-card p { margin: 0 0 14px; color: #4b4264; }
 .app-update-steps { text-align: left; margin: 0 0 18px; padding-left: 22px; color: #4b4264; font-size: 0.92rem; display: grid; gap: 6px; }
 .app-update-card .btn + .btn { margin-top: 8px; }
+
+/* Cartel con QR y botón «Subir a mi historia» */
+.poster-card { max-width: 520px; }
+.poster-mode { margin: 0 0 12px; }
+.poster-preview { display: grid; place-items: center; min-height: 240px; margin: 0 0 16px; padding: 12px; border-radius: 12px; background: var(--sand-1); }
+.poster-preview img { display: block; width: 100%; max-width: 300px; height: auto; border-radius: 4px; box-shadow: 0 2px 10px rgba(20, 11, 43, 0.12); }
+.poster-preview img[hidden], .poster-preview span[hidden] { display: none; }
+.share-card .link-btn { margin-top: 10px; }
+.rv-story { margin-left: auto; }

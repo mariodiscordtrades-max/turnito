@@ -3,6 +3,7 @@ import {
   waLink, toast, params, countUp, avatarHtml, coverHtml, compressImage, uploadImage,
 } from './common.js';
 import { parseVoice, yesNo, answerName, pickChoice, spokenTime } from './voz.js';
+import { paletteOf, storyImage, posterImage, posterPdf, deliver } from './share-art.js';
 
 const app = $('#app');
 const state = { user: null, biz: null, config: null, tab: params.get('tab') || 'agenda', date: null, staff: [], staffFilter: null };
@@ -599,6 +600,7 @@ async function renderAgenda(el, ticket) {
     const tabBtn = e.target.closest('[data-go-tab]');
     if (tabBtn) return $(`.ptab[data-tab="${tabBtn.dataset.goTab}"]`)?.click();
     if (e.target.closest('[data-copy-link]')) return $('#copy-link')?.click();
+    if (e.target.closest('[data-poster]')) return openPoster();
     const sf = e.target.closest('[data-staff-filter]');
     if (sf) {
       state.staffFilter = Number(sf.dataset.staffFilter) || null;
@@ -733,6 +735,7 @@ function sideHtml({ isToday, nowMin, next, day, b, team = [] }) {
         <a class="btn btn-wa btn-sm" target="_blank" rel="noopener" href="${esc(`https://wa.me/?text=${encodeURIComponent(shareText)}`)}">Compartir</a>
         <button type="button" class="btn btn-ghost btn-sm" data-copy-link>Copiar enlace</button>
       </div>
+      <button type="button" class="link-btn" data-poster>Cartel con QR para tu local →</button>
     </div>`;
 }
 
@@ -2320,7 +2323,7 @@ const shiftMonth = (m, n) => {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
 };
 
-const SOURCE_LABEL = { instagram: 'Instagram', whatsapp: 'WhatsApp', google: 'Google', facebook: 'Facebook', tiktok: 'TikTok', veni: 'Desde Vení', directo: 'Enlace directo', otro: 'Otros' };
+const SOURCE_LABEL = { qr: 'Cartel QR', instagram: 'Instagram', whatsapp: 'WhatsApp', google: 'Google', facebook: 'Facebook', tiktok: 'TikTok', veni: 'Desde Vení', directo: 'Enlace directo', otro: 'Otros' };
 
 async function renderStats(el, ticket) {
   const b = state.biz;
@@ -2552,6 +2555,7 @@ async function renderReviews(el, ticket) {
         ${r.comment && !r.hidden ? `<button class="btn btn-ghost btn-sm" type="button" data-rv="reply">${r.reply ? 'Editar respuesta' : 'Responder'}</button>` : ''}
         ${r.reply ? '<button class="btn btn-ghost btn-sm" type="button" data-rv="unreply">Borrar respuesta</button>' : ''}
         ${r.comment ? `<button class="btn btn-ghost btn-sm" type="button" data-rv="${r.hidden ? 'show' : 'hide'}">${r.hidden ? 'Volver a mostrar' : 'Ocultar comentario'}</button>` : ''}
+        ${r.stars >= 4 && !r.hidden ? '<button class="btn btn-sm rv-story" type="button" data-rv="story">Subir a mi historia</button>' : ''}
       </div>
     </article>`;
 
@@ -2609,6 +2613,11 @@ async function renderReviews(el, ticket) {
     const id = item.dataset.review;
     const form = item.querySelector('.rv-form');
     const act = btn.dataset.rv;
+    if (act === 'story') {
+      const r = reviews.find((x) => String(x.id) === id);
+      if (r) shareReviewStory(r, btn);
+      return;
+    }
     if (act === 'reply') {
       form.hidden = false;
       item.querySelector('.rv-actions').hidden = true;
@@ -2633,6 +2642,123 @@ async function renderReviews(el, ticket) {
     if (!reply) return toast('Escribe tu respuesta', 'error');
     save(form.closest('[data-review]').dataset.review, 'reply', { reply }, 'Respuesta publicada');
   };
+}
+
+// ---------- Compartir: reseñas en historias y cartel con QR ----------
+
+const shortLinkOf = (slug) => `${location.host}/n/${slug}`;
+
+function deliveredToast(result, what) {
+  if (result === 'update') toast('Actualiza la app de Vení a la versión 1.5 para compartir desde aquí, o hazlo desde la web.', 'error');
+  else if (result === 'downloaded') toast(`${what} descargado. Pásalo a tu celular para subirlo.`, 'ok');
+}
+
+/** Arma la imagen de la reseña (1080 × 1920) y abre «compartir» para subirla a la historia. */
+async function shareReviewStory(review, btn) {
+  const b = state.biz;
+  const label = btn.textContent;
+  btn.disabled = true;
+  btn.textContent = 'Preparando…';
+  try {
+    const blob = await storyImage({
+      review,
+      biz: b,
+      pal: paletteOf(b.style, state.config.colors),
+      link: shortLinkOf(b.slug),
+    });
+    const res = await deliver(blob, `resena-${b.slug}.png`, { title: `Reseña de ${b.name}`, text: `Agenda tu cita: ${location.origin}/n/${b.slug}?ref=instagram` });
+    deliveredToast(res, 'Archivo');
+  } catch (err) {
+    console.error(err);
+    toast('No se pudo armar la imagen. Inténtalo otra vez.', 'error');
+  } finally {
+    btn.disabled = false;
+    btn.textContent = label;
+  }
+}
+
+/** Cartel tamaño carta con el código QR de la página, en los colores del negocio o en blanco y negro. */
+async function openPoster() {
+  const b = state.biz;
+  const modal = document.createElement('div');
+  modal.className = 'modal';
+  modal.innerHTML = `
+    <div class="card modal-card poster-card" role="dialog" aria-modal="true" aria-labelledby="poster-title">
+      <h3 id="poster-title" style="margin:0">Cartel con QR para tu local</h3>
+      <p class="muted small" style="margin:4px 0 14px">Pégalo en el espejo, la caja o la puerta. Tus clientes lo escanean con la cámara y agendan su próxima cita.</p>
+      <div class="seg poster-mode" role="radiogroup" aria-label="Colores del cartel">
+        <label><input type="radio" name="poster-mode" value="color" checked><span>Con mis colores</span></label>
+        <label><input type="radio" name="poster-mode" value="bn"><span>Blanco y negro</span></label>
+      </div>
+      <div class="poster-preview"><img alt="Vista previa del cartel" hidden><span class="muted small">Preparando el cartel…</span></div>
+      <div class="actions" style="justify-content:flex-end">
+        <button type="button" class="btn btn-ghost" data-close>Cerrar</button>
+        <button type="button" class="btn btn-ghost" data-poster-get="png" disabled>Imagen</button>
+        <button type="button" class="btn" data-poster-get="pdf" disabled>PDF para imprimir</button>
+      </div>
+    </div>`;
+  document.body.append(modal);
+  document.body.style.overflow = 'hidden';
+  const img = modal.querySelector('.poster-preview img');
+  const wait = modal.querySelector('.poster-preview span');
+  let preview = '';
+  const close = () => {
+    modal.remove();
+    document.body.style.overflow = '';
+    document.removeEventListener('keydown', onKey);
+    if (preview) URL.revokeObjectURL(preview);
+  };
+  const onKey = (e) => e.key === 'Escape' && close();
+  document.addEventListener('keydown', onKey);
+
+  let qr;
+  try {
+    qr = await api('/api/my/qr');
+  } catch (err) {
+    wait.textContent = err.message;
+    return;
+  }
+  const opts = () => ({
+    biz: b,
+    pal: paletteOf(b.style, state.config.colors),
+    qr,
+    link: qr.short,
+    mode: modal.querySelector('[name="poster-mode"]:checked').value,
+  });
+  const draw = async () => {
+    wait.hidden = false;
+    const blob = await posterImage(opts());
+    if (preview) URL.revokeObjectURL(preview);
+    preview = URL.createObjectURL(blob);
+    img.src = preview;
+    img.hidden = false;
+    wait.hidden = true;
+    modal.querySelectorAll('[data-poster-get]').forEach((x) => (x.disabled = false));
+  };
+  draw();
+
+  modal.addEventListener('change', (e) => e.target.name === 'poster-mode' && draw());
+  modal.addEventListener('click', async (e) => {
+    if (e.target === modal || e.target.closest('[data-close]')) return close();
+    const get = e.target.closest('[data-poster-get]');
+    if (!get) return;
+    const kind = get.dataset.posterGet;
+    const label = get.textContent;
+    get.disabled = true;
+    get.textContent = 'Preparando…';
+    try {
+      const o = opts();
+      const blob = kind === 'pdf' ? await posterPdf(o) : await posterImage(o);
+      const res = await deliver(blob, `cartel-${b.slug}${o.mode === 'bn' ? '-bn' : ''}.${kind}`, { title: `Cartel de ${b.name}` });
+      deliveredToast(res, kind === 'pdf' ? 'PDF' : 'Archivo');
+    } catch (err) {
+      console.error(err);
+      toast('No se pudo armar el cartel. Inténtalo otra vez.', 'error');
+    } finally {
+      get.disabled = false;
+      get.textContent = label;
+    }
+  });
 }
 
 // ---------- Ubicación del local (para «Cerca de mí» y el botón del mapa) ----------

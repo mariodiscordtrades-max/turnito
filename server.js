@@ -15,6 +15,7 @@ import { pushEnabled, pushPublicKey, cleanSubscription, notifyBusiness, notifyCl
 import { negocioPage, COLORES, styleOf, isStyle } from './lib/pages.js';
 import { legalPage, LEGAL_PAGES } from './lib/legal.js';
 import { waitUntil, dangerouslyDeleteByTag } from '@vercel/functions';
+import QRCode from 'qrcode';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -81,6 +82,15 @@ app.get('/.well-known/assetlinks.json', (req, res) => {
 app.get(LEGAL_PAGES.map((k) => `/${k}`), (req, res) => {
   res.set('Cache-Control', 'public, max-age=0, s-maxage=86400, stale-while-revalidate=604800');
   res.type('html').send(legalPage(req.path.slice(1), APP_URL));
+});
+
+// Enlace corto de un negocio (va en el cartel con QR y en las imágenes de reseñas): /n/barberia-x → su página.
+app.get('/n/:slug', (req, res) => {
+  const slug = String(req.params.slug).toLowerCase();
+  if (!/^[a-z0-9-]{1,100}$/.test(slug)) return res.redirect(302, '/');
+  const ref = /^[a-z]{1,20}$/.test(String(req.query.ref ?? '')) ? `&ref=${req.query.ref}` : '';
+  res.set('Cache-Control', 'public, max-age=3600');
+  res.redirect(301, `/negocio?s=${encodeURIComponent(slug)}${ref}`);
 });
 
 // Página de un negocio con la vista previa para WhatsApp/Instagram (va antes de los archivos estáticos).
@@ -714,8 +724,8 @@ function appointmentView(a, biz, review = null) {
 // por debajo de «latest» solo se sugiere. Las apps viejas (1.3 o antes) no dicen su versión: cuentan como 4.
 const APP_VERSION = {
   min: 5,
-  latest: 5,
-  name: '1.4',
+  latest: 6,
+  name: '1.5',
   url: 'https://github.com/mariodiscordtrades-max/turnito/releases/latest/download/veni-app.apk',
 };
 app.get('/api/app-version', (req, res) => {
@@ -966,6 +976,16 @@ app.post('/api/appointments/:code/cancel', async (req, res) => {
 // ---------- Ubicación del local, fotos de reseñas y visitas a la página ----------
 
 // El dueño guarda dónde queda su local (desde su celular estando allí, o pegando un enlace de Google Maps).
+// Código QR del cartel para el local: lleva al enlace corto con ?ref=qr (así las visitas cuentan como «Cartel QR»).
+// Se manda como cuadritos (1 = negro) y el navegador lo dibuja; no hace falta ninguna librería en el celular.
+app.get('/api/my/qr', requireBusiness, (req, res) => {
+  const short = `${APP_URL}/n/${req.biz.slug}`;
+  const url = `${short}?ref=qr`;
+  const { modules } = QRCode.create(url, { errorCorrectionLevel: 'M' });
+  res.set('Cache-Control', 'private, no-store');
+  res.json({ url, short: short.replace(/^https?:\/\//, ''), size: modules.size, bits: Array.from(modules.data, (v) => (v ? 1 : 0)).join('') });
+});
+
 app.put('/api/my/location', requireBusiness, async (req, res) => {
   let lat = null;
   let lng = null;
@@ -1021,7 +1041,7 @@ app.post(
 );
 
 // Visita a la página del negocio: la manda el navegador una vez cargada (la página en sí sale de la caché).
-const VIEW_SOURCES = ['instagram', 'whatsapp', 'google', 'facebook', 'tiktok', 'veni', 'directo', 'otro'];
+const VIEW_SOURCES = ['qr', 'instagram', 'whatsapp', 'google', 'facebook', 'tiktok', 'veni', 'directo', 'otro'];
 app.post('/api/businesses/:slug/view', async (req, res) => {
   const b = await getBusinessBySlug(req.q, req.params.slug);
   try {

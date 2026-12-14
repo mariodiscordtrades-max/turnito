@@ -1,0 +1,58 @@
+# Cada noche copia toda la base de datos de Vení (Neon), la cifra y la guarda 30 días en GitHub.
+# El repositorio es público: la copia va cifrada con AES-256 y sin la clave no se puede abrir.
+#
+# Necesita dos secretos en GitHub → Settings → Secrets and variables → Actions:
+#   NEON_DATABASE_URL   la cadena de conexión de Neon (la «directa», sin -pooler)
+#   BACKUP_PASSPHRASE   una clave larga que solo tú conoces (guárdala también fuera de GitHub)
+#
+# Para restaurar una copia: Actions → «Respaldo de la base de datos» → el día → descarga «respaldo-AAAA-MM-DD».
+#   gpg --decrypt respaldo-AAAA-MM-DD.dump.gpg > respaldo.dump        (pide la clave)
+#   pg_restore --clean --if-exists --no-owner --no-acl -d "CADENA_DE_CONEXION" respaldo.dump
+name: Respaldo de la base de datos
+on:
+  schedule:
+    - cron: '30 7 * * *' # 3:30 a. m. en Venezuela
+  workflow_dispatch:
+permissions: {}
+jobs:
+  respaldar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Instalar pg_dump 18 (la versión de Neon)
+        run: |
+          sudo apt-get install -y -qq postgresql-common > /dev/null
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y > /dev/null
+          sudo apt-get install -y -qq postgresql-client-18 > /dev/null
+          /usr/lib/postgresql/18/bin/pg_dump --version
+
+      - name: Copiar y cifrar
+        env:
+          DATABASE_URL: ${{ secrets.NEON_DATABASE_URL }}
+          PASSPHRASE: ${{ secrets.BACKUP_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          if [ -z "$DATABASE_URL" ] || [ -z "$PASSPHRASE" ]; then
+            echo "::error::Faltan los secretos NEON_DATABASE_URL o BACKUP_PASSPHRASE"
+            exit 1
+          fi
+          day=$(date -u +%F)
+          echo "DAY=$day" >> "$GITHUB_ENV"
+          /usr/lib/postgresql/18/bin/pg_dump --format=custom --no-owner --no-acl "$DATABASE_URL" \
+            | gpg --batch --yes --symmetric --cipher-algo AES256 --passphrase-fd 3 \
+                  --output "respaldo-$day.dump.gpg" 3<<<"$PASSPHRASE"
+          size=$(stat -c %s "respaldo-$day.dump.gpg")
+          if [ "$size" -lt 2000 ]; then
+            echo "::error::La copia salió casi vacía ($size bytes)"
+            exit 1
+          fi
+          echo "Copia cifrada: $((size / 1024)) KB"
+
+      - name: Guardar 30 días
+        uses: actions/upload-artifact@v4
+        with:
+          name: respaldo-${{ env.DAY }}
+          path: respaldo-${{ env.DAY }}.dump.gpg
+          retention-days: 30
+          compression-level: 0
+          if-no-files-found: error
