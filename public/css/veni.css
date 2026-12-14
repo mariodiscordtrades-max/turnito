@@ -386,13 +386,9 @@ input:focus, select:focus, textarea:focus { border-color: var(--noche); box-shad
   .foot-row { flex-direction: column; }
 }
 
-/* Con "reducir movimiento" se calman los efectos al pasar el ratón, pero la portada (teléfono 3D,
-   sello que gira, franja y tarjetas flotando) se anima igual: es parte de la marca (pedido del dueño). */
+/* Con "reducir movimiento" se calman los efectos al pasar el ratón. */
 @media (prefers-reduced-motion: reduce) {
   .home .step:hover, .biz-card:hover, .pub .svc:hover { transform: none; }
-  .home .float-card { animation: float 6s ease-in-out infinite; }
-  .home .fw-2 .float-card { animation-delay: -2s; }
-  .home .fw-3 .float-card { animation-delay: -4s; }
 }
 
 /* Portada del negocio con marco de tinta */
@@ -460,4 +456,79 @@ input:focus, select:focus, textarea:focus { border-color: var(--noche); box-shad
   .home .features li { display: grid; grid-template-columns: 34px 1fr; column-gap: 14px; padding: 16px; }
   .home .features li::before { margin: 0; grid-row: span 2; }
   .home .features li:first-child strong { font-size: 1.12rem; }
+}
+
+/* ── Unslop (pulido sin cambiar la marca) ──
+   Menos adorno en la cabecera y las tarjetas, letras más tranquilas, sin brillos ni movimientos que no paran.
+   Basado en «unslop» de Damir Sokolovsky (@heydamir), CC BY 4.0. */
+h1, h2 { font-weight: 600; }
+h3 { font-weight: 600; }
+.hl { color: var(--fuego); }
+.home .hero h1 .hl { white-space: nowrap; }
+
+/* Botones lisos: sin degradado, sin borde 3D y sin brillo. El naranja de fondo es un poco más oscuro
+   para que el texto blanco se lea bien (contraste 4.6). */
+.btn { --btn-bg: #d93a17; font-weight: 600; box-shadow: none; }
+.btn:hover { --btn-bg: #cf3314; box-shadow: none; }
+.btn:hover { transform: none; }
+.btn:active { transform: scale(0.98); box-shadow: none; }
+.btn::before { display: none; }
+.btn-light { --btn-bg: #fff; }
+.btn-light:hover { --btn-bg: var(--arena); }
+.btn-ghost, .btn-danger, .btn-ghost:hover, .btn-light { box-shadow: none; }
+.btn-wa, .btn-wa:hover, .btn-wa:active { --btn-bg: #15803d; box-shadow: none; }
+.btn-wa:hover { --btn-bg: #116b33; }
+.logo-mark { box-shadow: none; transition: none; }
+.logo:hover .logo-mark, .logo:hover span { transform: none; }
+
+/* Etiquetas en minúscula normal, sin mayúsculas separadas */
+.sec-head .eyebrow, .eyebrow { text-transform: none; letter-spacing: 0; font-size: 1rem; font-weight: 600; }
+.pub .step-label { text-transform: none; letter-spacing: 0; font-size: 0.95rem; }
+.ps-label { text-transform: none; letter-spacing: 0; font-size: 0.72rem; font-weight: 600; }
+.fc-wa small { text-transform: none; letter-spacing: 0; font-size: 0.78rem; }
+.stamp text { text-transform: none; letter-spacing: 1.2px; font-weight: 600; }
+
+/* Pesos más livianos en textos chicos */
+.chip { font-weight: 600; }
+.biz-price { font-weight: 600; }
+.ps-body b { font-weight: 600; }
+.home .features li strong { font-weight: 600; }
+
+/* Héroe: fondo liso de noche, sin brillo detrás del sello. El teléfono sigue enderezándose al bajar
+   (muestra cómo se reserva); las tarjetas y el sello ya no se mueven aparte ni giran. */
+.stamp svg, .stamp > svg { animation: none; rotate: none; }
+.stamp, .home .fw-3 { translate: none; }
+.stamp .core { box-shadow: none; }
+.home .float-card { animation: none; }
+.ps-cta { box-shadow: none; }
+
+/* Franja de categorías: quieta, sin estrellas ni cursiva */
+.marquee-track { animation: none; }
+.marquee span { font-weight: 600; }
+.marquee span::after { content: ''; width: 8px; height: 8px; border-radius: 50%; background: var(--noche); }
+.marquee span:nth-child(3n + 2) { font-family: var(--font-display); font-style: normal; font-weight: 600; }
+
+/* Categorías: 6 a la vista y «Más» para el resto */
+.chips.collapsed .extra { display: none; }
+.chips:not(.collapsed) .chip-more { display: none; }
+.home .hero .chip-more { border-style: dashed; }
+
+/* Pasos: número de fondo más discreto y sin saltos al pasar el ratón */
+.home .step::before { color: rgba(20, 11, 43, 0.05); }
+.home .step:hover { transform: none; box-shadow: var(--hard-lg); }
+.home .step:hover::before { color: rgba(20, 11, 43, 0.05); transform: none; }
+
+/* Resultados: el conteo es texto, no una pastilla */
+#results-count { background: none; color: var(--muted); padding: 0; font-weight: 500; font-variant-numeric: tabular-nums; }
+.biz-card:hover { transform: translate(-2px, -3px); box-shadow: 6px 7px 0 var(--noche); }
+
+/* Para negocios: fondo de noche liso, sin mancha morada ni vidrio */
+.home .for-biz { background: var(--noche); }
+.home .features li { backdrop-filter: none; -webkit-backdrop-filter: none; }
+.home .features li:hover { transform: none; background: rgba(255, 255, 255, 0.08); border-color: rgba(255, 255, 255, 0.22); }
+
+@media (max-width: 640px) {
+  /* En celular las categorías son una fila que se desliza: van todas y sin «Más». */
+  .chips.collapsed .extra { display: inline-flex; }
+  .chips .chip-more { display: none; }
 }

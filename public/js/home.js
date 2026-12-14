@@ -13,12 +13,20 @@ async function loadCategories() {
   const { categories, cities, defaultCountry } = await api('/api/config');
   $('#cities-list').innerHTML = (cities[defaultCountry] ?? []).map((c) => `<option value="${esc(c)}">`).join('');
   const chips = [['', 'Todo'], ...Object.entries(categories)];
+  // En compu se ven las primeras 6 y «Más» abre el resto (en celular es una fila que se desliza).
+  const SHOWN = 6;
+  const picked = chips.findIndex(([k]) => k === category);
+  $('#cats').classList.toggle('collapsed', chips.length > SHOWN && picked < SHOWN);
   $('#cats').innerHTML = chips
-    .map(([k, label]) => `<button type="button" class="chip ${k === category ? 'on' : ''}" data-cat="${esc(k)}">${esc(label)}</button>`)
-    .join('');
+    .map(([k, label], i) => `<button type="button" class="chip ${k === category ? 'on' : ''}${i >= SHOWN ? ' extra' : ''}" data-cat="${esc(k)}">${esc(label)}</button>`)
+    .join('') + (chips.length > SHOWN ? '<button type="button" class="chip chip-more" aria-expanded="false">Más</button>' : '');
 }
 
 $('#cats').addEventListener('click', (e) => {
+  if (e.target.closest('.chip-more')) {
+    $('#cats').classList.remove('collapsed');
+    return;
+  }
   const chip = e.target.closest('.chip');
   if (!chip) return;
   category = chip.dataset.cat;
