@@ -235,9 +235,11 @@ check('cabecera nosniff', head.headers.get('x-content-type-options'), 'nosniff')
 const page = await fetch(`${BASE}/`);
 check('CSP también en las páginas', page.headers.get('content-security-policy')?.includes("script-src 'self'"), true);
 check('petición desde otro sitio bloqueada', (await fetch(`${BASE}/api/auth/logout`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://malicioso.example' }, body: '{}' })).status, 403);
-check('login demo', (await call('POST', '/api/auth/login', { email: 'demo@turnito.app', password: 'demo1234' }))[0], 200);
-// Solo lectura: el negocio demo puede estar siendo editado por personas reales.
-check('panel demo', ((await call('GET', '/api/my/services'))[1]?.services?.length ?? 0) > 0, true);
+// Solo con DEMO_PASSWORD (la contraseña no se guarda en el código). Solo lectura: el negocio demo es real.
+if (process.env.DEMO_PASSWORD) {
+  check('login demo', (await call('POST', '/api/auth/login', { email: 'demo@turnito.app', password: process.env.DEMO_PASSWORD }))[0], 200);
+  check('panel demo', ((await call('GET', '/api/my/services'))[1]?.services?.length ?? 0) > 0, true);
+}
 check('login incorrecto', (await call('POST', '/api/auth/login', { email: 'demo@turnito.app', password: 'nope' }))[0], 401);
 
 console.log(failures ? `\n${failures} prueba(s) fallaron` : '\nTodo correcto');
