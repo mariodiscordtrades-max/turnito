@@ -1,0 +1,24 @@
+# Vení
+
+> Vení es una web para agendar citas en barberías, peluquerías, salones de uñas, cejas y pestañas, spas y otros negocios de belleza y bienestar en Venezuela. El cliente busca un negocio, elige un servicio y una hora libre, y la cita queda confirmada al instante, sin crear cuenta. El negocio recibe el aviso en su celular y puede escribirle al cliente por WhatsApp.
+
+## Para clientes
+
+- [Buscar negocios](https://veniapp.vercel.app/): búsqueda por servicio, ciudad, categoría o cercanía. Cada negocio muestra sus servicios, precios en dólares y bolívares (tasa BCV), horarios, fotos y reseñas.
+- Reservar: se elige servicio, día y hora entre los horarios libres reales del negocio. Se pide nombre y número de celular; no hace falta cuenta.
+- Pagos: cada negocio indica cómo cobra (Pago Móvil, Zelle, Binance, efectivo u otros). Vení no cobra ni guarda dinero de los clientes.
+- [Mis citas](https://veniapp.vercel.app/mis-citas): ver o cancelar las citas hechas desde ese navegador, volver a agendar con el mismo negocio y dejar una reseña después de la cita.
+
+## Para negocios
+
+- [Crear una página de citas](https://veniapp.vercel.app/entrar?registro=1): gratis, sin tarjeta, lista en unos minutos.
+- La página del negocio tiene su propio enlace para ponerlo en Instagram o en el estado de WhatsApp.
+- Panel: agenda por día, equipo con horarios propios, bloqueos y días libres, citas dictadas con la voz, reseñas con respuesta del dueño, estadísticas de visitas y avisos al celular.
+- App para Android disponible.
+
+## Información legal
+
+- [Política de privacidad](https://veniapp.vercel.app/privacidad)
+- [Términos de uso](https://veniapp.vercel.app/terminos)
+- [Política de cookies](https://veniapp.vercel.app/cookies)
+- [Aviso legal](https://veniapp.vercel.app/aviso-legal): Vení es un servicio de ZuliaWeb, Maracaibo, Venezuela.

@@ -520,3 +520,15 @@ export const vePhone = (p) => String(p || '').replace(/^(\d{4})(\d{7})$/, '$1-$2
   if (document.body) show();
   else document.addEventListener('DOMContentLoaded', show);
 })();
+
+// Medición de visitas con Vercel Web Analytics: sin cookies y sin datos que identifiquen a nadie.
+// Solo en la web publicada (en local o en la app no existe ese script).
+(function webAnalytics() {
+  if (!/\.vercel\.app$/.test(location.hostname) || window.Capacitor?.isNativePlatform?.()) return;
+  if (document.querySelector('script[src="/_vercel/insights/script.js"]')) return;
+  window.va = window.va || function (...args) { (window.vaq = window.vaq || []).push(args); };
+  const s = document.createElement('script');
+  s.defer = true;
+  s.src = '/_vercel/insights/script.js';
+  document.head.append(s);
+})();
