@@ -10,3 +10,6 @@ capturas/
 app-android/
 android-app/node_modules/
 android-app/android/app/google-services.json
+
+# Videos de /brag (locales)
+brag-output*/

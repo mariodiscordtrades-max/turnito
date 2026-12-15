@@ -335,11 +335,10 @@ async function bump(q, kind, who, windowMs) {
   return hits;
 }
 
-/** Cuántos intentos van en la ventana actual, sin sumar uno. */
-async function peek(q, kind, who, windowMs) {
+/** Resta el intento que se sumó (p. ej. cuando la contraseña resultó correcta). */
+async function unbump(q, kind, who, windowMs) {
   const windowStart = Math.floor(Date.now() / windowMs) * windowMs;
-  const row = await one(q, 'SELECT hits FROM rate_limits WHERE key = $1 AND window_start = $2', [`${kind}:${fingerprint(who)}`, windowStart]);
-  return row?.hits ?? 0;
+  await q('UPDATE rate_limits SET hits = hits - 1 WHERE key = $1 AND window_start = $2 AND hits > 0', [`${kind}:${fingerprint(who)}`, windowStart]);
 }
 
 function tooMany(windowStart, windowMs, message) {
@@ -918,7 +917,6 @@ app.post('/api/appointments/lookup', async (req, res) => {
   ]);
   const biz = new Map(bizRows.map((b) => [b.id, b]));
   const rev = new Map(reviews.map((r) => [r.appointment_id, r]));
-  res.set('Cache-Control', 'no-store');
   res.json({ appointments: rows.map((a) => appointmentView(a, biz.get(a.business_id), rev.get(a.id) ?? null)) });
 });
 
@@ -970,6 +968,15 @@ app.post('/api/appointments/:code/cancel', async (req, res) => {
     [a.id, now.date, now.minutes],
   );
   if (!updated) fail(409, 'Esta cita ya no se puede cancelar');
+  // Aviso al celular del dueño: ese horario quedó libre. Misma etiqueta que el aviso de la reserva, así lo reemplaza.
+  waitUntil(
+    notifyBusiness(req.q, b.id, {
+      title: `Cita cancelada · ${dayLabel(a.date, b.country)}, ${timeLabel(a.start_min, b.country)}`,
+      body: `${a.client_name} canceló su ${a.service_name}${a.staff_name ? ` con ${a.staff_name}` : ''}. Ese horario quedó libre.`,
+      url: `/panel?tab=agenda&fecha=${a.date}`,
+      tag: `cita-${a.code}`,
+    }),
+  );
   res.json({ appointment: appointmentView(updated, b) });
 });
 
@@ -1349,18 +1356,18 @@ app.post('/api/auth/login', async (req, res) => {
   const [maxPair, winPair] = LIMITS.loginFailEmailIp;
   const [maxEmail, winEmail] = LIMITS.loginFailEmail;
   const lockedMsg = 'Demasiados intentos fallidos con esta cuenta. Espera 15 minutos y vuelve a intentarlo.';
-  if ((await peek(req.q, 'login-fail', `${email}|${ip}`, winPair)) >= maxPair || (await peek(req.q, 'login-fail-all', email, winEmail)) >= maxEmail) {
-    fail(429, lockedMsg);
-  }
+  // El intento se cuenta ANTES de revisar la contraseña: así 50 intentos a la vez no pasan todos el límite.
+  // Si la contraseña es correcta se descuenta, de modo que solo cuentan los fallos.
+  const pairHits = await bump(req.q, 'login-fail', `${email}|${ip}`, winPair);
+  const emailHits = await bump(req.q, 'login-fail-all', email, winEmail);
+  if (pairHits > maxPair || emailHits > maxEmail) fail(429, lockedMsg);
 
   const u = await one(req.q, 'SELECT id, pass FROM users WHERE email = $1', [email]);
   // Siempre calculamos un hash (aunque el correo no exista) para tardar lo mismo en ambos casos.
   const ok = await verifyPassword(password, u?.pass ?? DUMMY_HASH);
-  if (!u || !ok) {
-    await bump(req.q, 'login-fail', `${email}|${ip}`, winPair);
-    await bump(req.q, 'login-fail-all', email, winEmail);
-    fail(401, 'Correo o contraseña incorrectos');
-  }
+  if (!u || !ok) fail(401, 'Correo o contraseña incorrectos');
+  await unbump(req.q, 'login-fail', `${email}|${ip}`, winPair);
+  await unbump(req.q, 'login-fail-all', email, winEmail);
   await startSession(req, res, u.id, u.pass);
   res.json({ ok: true });
 });
@@ -1405,7 +1412,6 @@ app.post('/api/auth/forgot', async (req, res) => {
     if (process.env.VERCEL) {
       // Respondemos ya y el correo termina de enviarse en segundo plano:
       // así la respuesta no tarda más cuando la cuenta existe.
-      const { waitUntil } = await import('@vercel/functions');
       waitUntil(sending);
     } else {
       await sending;

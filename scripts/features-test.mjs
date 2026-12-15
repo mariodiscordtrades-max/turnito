@@ -145,5 +145,71 @@ check('vista previa con precio', html.includes('Servicios desde $5'), true);
 const html2 = await (await fetch(`${BASE}/negocio?s=%3Cscript%3E`)).text();
 check('slug raro: página general', html2.includes('<title>Agenda tu cita en Vení</title>') && !html2.includes('<script>'), true);
 
+// ----- Seña por Pago Móvil -----
+const pm = { bank: '0134', phone: '0414-1234567', doc: 'V-12345678', holder: 'Pedro Prueba' };
+check('seña: porcentaje fuera de rango', (await call('PUT', '/api/my/deposit', { on: true, type: 'pct', amount: 2, ...pm }))[0], 400);
+check('seña: banco que no existe', (await call('PUT', '/api/my/deposit', { on: true, type: 'pct', amount: 50, ...pm, bank: '9999' }))[0], 400);
+check('seña del 50% activada', (await call('PUT', '/api/my/deposit', { on: true, type: 'pct', amount: 50, ...pm }))[0], 200);
+const sb = await book({ date: wed, serviceId: corte.id, time: '09:00', name: 'Cliente Seña', phone: phone(4) });
+let sa = (await call('GET', `/api/appointments/${sb[1].code}`))[1].appointment;
+check('seña = mitad del precio ($10 → $5)', [sa.deposit.amount, sa.deposit.status], [5, 'pendiente']);
+check('cliente ve los datos del Pago Móvil', [sa.deposit.pagoMovil.bank, sa.deposit.pagoMovil.phone, sa.deposit.pagoMovil.doc], ['0134', '04141234567', 'V12345678']);
+check('referencia muy corta', (await call('POST', `/api/appointments/${sb[1].code}/deposit`, { ref: '12' }))[0], 400);
+check('cliente reporta el pago', (await call('POST', `/api/appointments/${sb[1].code}/deposit`, { ref: '0012345678' }))[1].appointment.deposit.status, 'reportado');
+const sid = (await call('GET', `/api/my/appointments?date=${wed}`))[1].appointments.find((a) => a.clientName === 'Cliente Seña');
+check('el dueño ve la referencia', [sid.deposit.status, sid.deposit.ref], ['reportado', '0012345678']);
+check('el dueño confirma la seña', (await call('POST', `/api/my/appointments/${sid.id}/deposit`, { status: 'pagado' }))[0], 200);
+sa = (await call('GET', `/api/appointments/${sb[1].code}`))[1].appointment;
+check('pagada: ya no se muestran los datos de pago', [sa.deposit.status, sa.deposit.pagoMovil], ['pagado', null]);
+check('pagada: no se puede volver a reportar', (await call('POST', `/api/appointments/${sb[1].code}/deposit`, { ref: '999999' }))[0], 409);
+await call('PUT', '/api/my/deposit', { on: true, type: 'fijo', amount: 8, ...pm });
+const sb2 = await book({ date: wed, serviceId: barba.id, time: '10:00', name: 'Cliente Seña Fija', phone: phone(5) });
+check('seña fija nunca pasa del precio ($8 en un servicio de $5)', (await call('GET', `/api/appointments/${sb2[1].code}`))[1].appointment.deposit.amount, 5);
+await call('PUT', '/api/my/deposit', { on: false, ...pm });
+const sb3 = await book({ date: wed, serviceId: barba.id, time: '11:00', name: 'Cliente Sin Seña', phone: phone(6) });
+check('sin seña activada la cita no pide seña', (await call('GET', `/api/appointments/${sb3[1].code}`))[1].appointment.deposit, null);
+
+// ----- Reseñas: estrellas, promedio, ocultar y fotos -----
+// El panel deja anotar una cita que empezó hace poco: con un servicio de 5 minutos ya terminó y se puede reseñar.
+const caracas = Object.fromEntries(
+  new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Caracas', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+    .formatToParts(new Date()).map((p) => [p.type, p.value]),
+);
+const today = `${caracas.year}-${caracas.month}-${caracas.day}`;
+const nowMin = Number(caracas.hour) * 60 + Number(caracas.minute);
+if (nowMin < 40) {
+  console.log('… reseñas: se saltan cerca de la medianoche en Caracas (no hay hora ya terminada hoy)');
+} else {
+  const todayWd = new Date(`${today}T12:00:00Z`).getUTCDay();
+  const hours = [2, 3, 4].filter((wd) => wd !== todayWd).map((wd) => ({ weekday: wd, open: '09:00', close: '12:00' }));
+  await call('PUT', '/api/my/hours', { days: [...hours, { weekday: todayWd, open: '00:00', close: '23:59' }] });
+  const cejas = (await call('POST', '/api/my/services', { name: 'Cejas rápidas', duration: 5, price: 3 }))[1].service;
+  const toMin = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
+  const past = (await call('GET', `/api/my/slots?service=${cejas.id}&date=${today}`))[1].slots.find((t) => toMin(t) + 5 <= nowMin);
+  const done = await call('POST', '/api/my/appointments', { serviceId: cejas.id, date: today, time: past, name: 'Rosa Reseña', phone: '', note: '' });
+  check('cita ya terminada anotada desde el panel', done[0], 201);
+  const rcode = done[1].code;
+  check('reseña con 6 estrellas no vale', (await call('POST', `/api/appointments/${rcode}/review`, { stars: 6, comment: '' }))[0], 400);
+  check('reseña de 4 estrellas', (await call('POST', `/api/appointments/${rcode}/review`, { stars: 4, comment: 'Muy bien, rápido' }))[0], 201);
+  check('solo una reseña por cita', (await call('POST', `/api/appointments/${rcode}/review`, { stars: 1, comment: '' }))[0], 409);
+  check('una cita futura no se puede reseñar', (await call('POST', `/api/appointments/${sb3[1].code}/review`, { stars: 5, comment: '' }))[0], 409);
+  let page = (await call('GET', `/api/businesses/${slug}`))[1];
+  check('promedio en la página pública', page.business.rating, { avg: 4, count: 1 });
+  check('nombre corto en público', page.reviews[0].name, 'Rosa R.');
+  const rid = (await call('GET', '/api/my/reviews'))[1].reviews[0].id;
+  check('el dueño responde', (await call('PUT', `/api/my/reviews/${rid}/reply`, { reply: '¡Gracias, Rosa!' }))[0], 200);
+  check('el dueño oculta el comentario', (await call('POST', `/api/my/reviews/${rid}/hide`, { hidden: true, reason: 'Prueba' }))[0], 200);
+  page = (await call('GET', `/api/businesses/${slug}`))[1];
+  check('oculta: sin texto pero las estrellas siguen contando', [page.reviews[0].comment, page.reviews[0].reply, page.business.rating], ['', '¡Gracias, Rosa!', { avg: 4, count: 1 }]);
+  if ((await call('GET', '/api/config'))[1].photos) {
+    // PNG de 1×1 píxel.
+    const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64');
+    const photo = await fetch(`${BASE}/api/appointments/${rcode}/review/photo?w=1&h=1`, { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: png });
+    check('foto en la reseña', [photo.status, (await photo.json()).appointment.review.photos.length], [201, 1]);
+    const fake = await fetch(`${BASE}/api/appointments/${rcode}/review/photo?w=1&h=1`, { method: 'POST', headers: { 'Content-Type': 'image/png' }, body: Buffer.from('no soy una imagen') });
+    check('archivo que no es imagen rechazado', fake.status, 400);
+  }
+}
+
 console.log(failures ? `\n${failures} fallo(s)` : '\nTodo correcto');
 process.exit(failures ? 1 : 0);
