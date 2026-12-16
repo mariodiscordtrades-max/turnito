@@ -2418,13 +2418,63 @@ function clientMatches(name, clients) {
 // Contactos del celular: en la app, con su permiso; en Chrome de Android, con el selector del sistema.
 const nativeContacts = () => (window.Capacitor?.isNativePlatform?.() && window.Capacitor.Plugins?.Contacts) || null;
 const canPickContact = () => Boolean(nativeContacts() || navigator.contacts?.select);
+let phoneBook = null; // se lee una vez por sesión: la agenda de un celular no cambia a cada rato
+
+/** La agenda del celular dentro de Vení, con buscador. Devuelve el contacto elegido o null. */
+function contactList(all) {
+  return new Promise((resolve) => {
+    const modal = document.createElement('div');
+    modal.className = 'modal contact-modal';
+    modal.innerHTML = `
+      <div class="card modal-card" role="dialog" aria-modal="true" aria-labelledby="ct-title">
+        <h2 id="ct-title">Mis contactos</h2>
+        <input class="ct-search" type="search" placeholder="Buscar por nombre o número" aria-label="Buscar contacto" autocomplete="off">
+        <div class="ct-list" role="list"></div>
+        <div class="actions" style="justify-content:flex-end"><button type="button" class="btn btn-ghost" data-close>Cancelar</button></div>
+      </div>`;
+    document.body.append(modal);
+    const list = modal.querySelector('.ct-list');
+    const search = modal.querySelector('.ct-search');
+    let shown = [];
+    const draw = () => {
+      const words = norm(search.value).split(/\s+/).filter(Boolean);
+      const digits = search.value.replace(/\D/g, '');
+      shown = all.filter((c) => (digits.length >= 3 && c.phone.replace(/\D/g, '').includes(digits)) || (words.length && words.every((w) => norm(c.name).includes(w))) || !search.value.trim()).slice(0, 80);
+      list.innerHTML = shown.length
+        ? shown.map((c, i) => `<button type="button" class="ct-row" role="listitem" data-ct="${i}"><b>${esc(c.name)}</b><span>${esc(c.phone)}</span></button>`).join('')
+        : `<p class="muted ct-empty">${all.length ? 'Ningún contacto con ese nombre' : 'Tu agenda no tiene contactos con número'}</p>`;
+    };
+    const done = (c) => {
+      modal.remove();
+      resolve(c);
+    };
+    search.addEventListener('input', draw);
+    modal.addEventListener('click', (e) => {
+      const row = e.target.closest('[data-ct]');
+      if (row) return done(shown[Number(row.dataset.ct)]);
+      if (e.target === modal || e.target.closest('[data-close]')) done(null);
+    });
+    draw();
+    search.focus();
+  });
+}
+
 async function pickContact() {
   const native = nativeContacts();
   if (native) {
-    const { contact } = await native.pickContact({ projection: { name: true, phones: true } }).catch((err) => {
-      throw new Error(/permission/i.test(err?.message ?? '') ? 'Vení necesita permiso para ver tus contactos. Actívalo en Ajustes › Apps › Vení › Permisos.' : 'No pude abrir tus contactos.');
-    });
-    return contact ? { name: contact.name?.display ?? '', phone: contact.phones?.[0]?.number ?? '' } : null;
+    phoneBook ??= native
+      .getContacts({ projection: { name: true, phones: true } })
+      .then(({ contacts }) =>
+        contacts
+          .flatMap((c) => (c.phones ?? []).slice(0, 1).map((p) => ({ name: c.name?.display || p.number, phone: p.number })))
+          .filter((c) => c.phone)
+          .sort((a, b) => a.name.localeCompare(b.name, 'es')),
+      )
+      .catch((err) => {
+        phoneBook = null;
+        throw new Error(/permission/i.test(err?.message ?? '') ? 'Vení necesita permiso para ver tus contactos. Actívalo en Ajustes › Apps › Vení › Permisos.' : 'No pude leer tus contactos.');
+      });
+    return contactList(await phoneBook);
   }
   const [c] = await navigator.contacts.select(['name', 'tel'], { multiple: false });
   return c ? { name: c.name?.[0] ?? '', phone: c.tel?.[0] ?? '' } : null;

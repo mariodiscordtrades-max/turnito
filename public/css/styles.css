@@ -627,6 +627,13 @@ h3 { font-weight: 700; letter-spacing: -0.02em; }
 .vs-contacts { margin-top: 10px; }
 #m-known { margin: -4px 0 12px; }
 .add-contacts { margin: 0 0 14px; }
+.contact-modal { z-index: 95; }
+.ct-search { width: 100%; margin: 12px 0 8px; }
+.ct-list { max-height: 55vh; overflow-y: auto; display: grid; gap: 2px; }
+.ct-row { display: flex; justify-content: space-between; gap: 12px; text-align: left; padding: 12px 10px; border: 0; border-radius: 10px; background: none; font: inherit; color: inherit; cursor: pointer; }
+.ct-row:hover, .ct-row:focus-visible { background: var(--line); }
+.ct-row span { color: var(--ink-2); white-space: nowrap; }
+.ct-empty { padding: 16px 4px; }
 .vs-row span { color: var(--muted); font-size: 0.9rem; }
 .vs-row b { text-align: right; }
 .vs-row.ok b::before { content: '✓ '; color: var(--ok); }
