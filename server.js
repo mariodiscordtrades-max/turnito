@@ -723,8 +723,8 @@ function appointmentView(a, biz, review = null) {
 // por debajo de «latest» solo se sugiere. Las apps viejas (1.3 o antes) no dicen su versión: cuentan como 4.
 const APP_VERSION = {
   min: 5,
-  latest: 7,
-  name: '1.6',
+  latest: 8,
+  name: '1.7',
   url: 'https://github.com/mariodiscordtrades-max/turnito/releases/latest/download/veni-app.apk',
 };
 app.get('/api/app-version', (req, res) => {

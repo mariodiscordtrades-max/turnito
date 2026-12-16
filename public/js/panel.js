@@ -2421,7 +2421,9 @@ const canPickContact = () => Boolean(nativeContacts() || navigator.contacts?.sel
 async function pickContact() {
   const native = nativeContacts();
   if (native) {
-    const { contact } = await native.pickContact({ projection: { name: true, phones: true } });
+    const { contact } = await native.pickContact({ projection: { name: true, phones: true } }).catch((err) => {
+      throw new Error(/permission/i.test(err?.message ?? '') ? 'Vení necesita permiso para ver tus contactos. Actívalo en Ajustes › Apps › Vení › Permisos.' : 'No pude abrir tus contactos.');
+    });
     return contact ? { name: contact.name?.display ?? '', phone: contact.phones?.[0]?.number ?? '' } : null;
   }
   const [c] = await navigator.contacts.select(['name', 'tel'], { multiple: false });
