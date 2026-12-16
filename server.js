@@ -723,8 +723,8 @@ function appointmentView(a, biz, review = null) {
 // por debajo de «latest» solo se sugiere. Las apps viejas (1.3 o antes) no dicen su versión: cuentan como 4.
 const APP_VERSION = {
   min: 5,
-  latest: 6,
-  name: '1.5',
+  latest: 7,
+  name: '1.6',
   url: 'https://github.com/mariodiscordtrades-max/turnito/releases/latest/download/veni-app.apk',
 };
 app.get('/api/app-version', (req, res) => {
@@ -1771,12 +1771,20 @@ app.put('/api/my/hours', requireBusiness, async (req, res) => {
 // Una cita «cuenta como visita» si se atendió, o si sigue confirmada pero ya pasó (el dueño no la marcó).
 const VISIT_SQL = `(status = 'completada' OR (status = 'confirmada' AND (date < $2 OR (date = $2 AND end_min <= $3))))`;
 
+// Clave de cliente, el celular, o «n:» + el nombre en minúsculas si no hay celular.
+const CLIENT_KEY_SQL = "CASE WHEN client_phone <> '' THEN client_phone ELSE 'n:' || LOWER(TRIM(client_name)) END";
+const clientKey = (v) => {
+  const k = String(v ?? '').trim();
+  if (!k || k.length > 200) fail(400, 'Cliente no válido');
+  return k;
+};
+
 // Clientes del negocio, agrupados por celular (o por nombre si la cita no tiene celular).
 app.get('/api/my/clients', requireBusiness, async (req, res) => {
   const now = nowParts(COUNTRIES[req.biz.country].tz);
   const rows = await req.q(
     `SELECT
-       CASE WHEN client_phone <> '' THEN client_phone ELSE 'n:' || LOWER(TRIM(client_name)) END AS k,
+       ${CLIENT_KEY_SQL} AS k,
        (ARRAY_AGG(client_name ORDER BY date DESC, start_min DESC))[1] AS name,
        MAX(client_phone) AS phone,
        COUNT(*)::int AS total,
@@ -1811,6 +1819,61 @@ app.get('/api/my/clients', requireBusiness, async (req, res) => {
       lastService: r.last_service || '',
     })),
   });
+});
+
+// Perfil de un cliente: todas sus citas (lo que se hizo, cuándo, cuánto y con quién) y la nota del negocio.
+app.get('/api/my/clients/profile', requireBusiness, async (req, res) => {
+  const key = clientKey(req.query.key);
+  const now = nowParts(COUNTRIES[req.biz.country].tz);
+  const [rows, note] = await Promise.all([
+    req.q(
+      `SELECT id, code, date, start_min, end_min, service_name, price, staff_name, status, note, client_name, client_phone,
+              ${VISIT_SQL} AS is_visit
+       FROM appointments WHERE business_id = $1 AND ${CLIENT_KEY_SQL} = $4
+       ORDER BY date DESC, start_min DESC LIMIT 500`,
+      [req.biz.id, now.date, now.minutes, key],
+    ),
+    one(req.q, 'SELECT note, updated_at FROM client_notes WHERE business_id = $1 AND client_key = $2', [req.biz.id, key]),
+  ]);
+  if (!rows.length && !note) fail(404, 'No encontramos a este cliente');
+  res.json({
+    today: now.date,
+    key,
+    name: rows[0]?.client_name || '',
+    phone: rows.find((r) => r.client_phone)?.client_phone || '',
+    note: note?.note || '',
+    noteAt: note?.updated_at || null,
+    appointments: rows.map((r) => ({
+      id: r.id,
+      code: r.code,
+      date: r.date,
+      start: r.start_min,
+      end: r.end_min,
+      service: r.service_name,
+      price: Number(r.price),
+      staffName: r.staff_name || '',
+      status: r.status,
+      note: r.note || '',
+      isVisit: Boolean(r.is_visit),
+    })),
+  });
+});
+
+app.put('/api/my/clients/note', requireBusiness, async (req, res) => {
+  const key = clientKey(req.body.key);
+  const note = text(req.body.note, { field: 'La nota', max: 1000 });
+  const known = await one(
+    req.q,
+    `SELECT 1 FROM appointments WHERE business_id = $1 AND ${CLIENT_KEY_SQL} = $2 LIMIT 1`,
+    [req.biz.id, key],
+  );
+  if (!known) fail(404, 'No encontramos a este cliente');
+  await req.q(
+    `INSERT INTO client_notes (business_id, client_key, note, updated_at) VALUES ($1, $2, $3, $4)
+     ON CONFLICT (business_id, client_key) DO UPDATE SET note = EXCLUDED.note, updated_at = EXCLUDED.updated_at`,
+    [req.biz.id, key, note, Date.now()],
+  );
+  res.json({ ok: true });
 });
 
 // Resumen de un mes (YYYY-MM): ingresos, citas, servicios, días, equipo y clientes; con el mes anterior para comparar.

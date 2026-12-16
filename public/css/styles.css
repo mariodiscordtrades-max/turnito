@@ -621,6 +621,10 @@ h3 { font-weight: 700; letter-spacing: -0.02em; }
 .vs { text-align: left; border: 1px solid var(--line); border-radius: 14px; overflow: hidden; }
 .vs-row { display: flex; justify-content: space-between; gap: 12px; padding: 11px 14px; border-top: 1px solid var(--line); }
 .vs-row:first-child { border-top: 0; }
+.vs-hint { margin: 10px 0 6px; text-align: left; }
+.vs-hint .link-btn { margin: 0 0 0 6px; }
+.vs-pick { display: flex; flex-wrap: wrap; gap: 6px; }
+.vs-contacts { margin-top: 10px; }
 .vs-row span { color: var(--muted); font-size: 0.9rem; }
 .vs-row b { text-align: right; }
 .vs-row.ok b::before { content: '✓ '; color: var(--ok); }
@@ -846,6 +850,25 @@ body[data-modo='oscuro'] :is(.stars-off, .star-pick label:not(.on)) { color: #4a
 .client-list { display: grid; gap: 8px; }
 .client { display: flex; justify-content: space-between; align-items: center; gap: 12px; background: var(--card, #fff); border: 1px solid var(--line); border-radius: 14px; padding: 12px 14px; }
 .client-main { min-width: 0; }
+.client-open { flex: 1; text-align: left; background: none; border: 0; padding: 0; font: inherit; color: inherit; cursor: pointer; border-radius: 10px; }
+.client-open:hover .client-name { color: var(--brand-dark); text-decoration: underline; text-underline-offset: 3px; }
+.client-open:focus-visible { outline: 2px solid var(--brand); outline-offset: 4px; }
+/* Perfil del cliente */
+.client-profile { max-width: 640px; }
+.cp-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; margin-bottom: 14px; }
+.cp-stats { margin-bottom: 10px; }
+.cp-line { margin: 4px 0; }
+.cp-note { margin: 14px 0 4px; }
+.cp-note label { display: block; font-weight: 650; margin-bottom: 6px; }
+.cp-note textarea { width: 100%; resize: vertical; }
+.cp-title { margin: 18px 0 8px; }
+.cp-history { display: grid; gap: 6px; max-height: 40vh; overflow-y: auto; }
+.cp-visit { display: grid; grid-template-columns: 150px 1fr auto; gap: 12px; align-items: center; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; }
+.cp-when { display: grid; }
+@media (max-width: 560px) {
+  .cp-visit { grid-template-columns: 1fr auto; }
+  .cp-when { grid-column: 1 / -1; display: flex; gap: 8px; align-items: baseline; }
+}
 .client-name { font-weight: 750; }
 .client-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
 .client-badges .badge { margin: 0; }

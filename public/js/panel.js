@@ -1,6 +1,6 @@
 import {
   $, $$, api, esc, money, bs, priceHtml, fmtTime, since, parseDecimal, duration, longDate, titleDate, todayIn, addDays, WEEKDAYS,
-  waLink, toast, params, countUp, avatarHtml, coverHtml, compressImage, uploadImage,
+  waLink, toast, busy, params, countUp, avatarHtml, coverHtml, compressImage, uploadImage,
 } from './common.js';
 import { parseVoice, yesNo, answerName, pickChoice, spokenTime } from './voz.js';
 import { paletteOf, storyImage, posterImage, posterPdf, deliver } from './share-art.js';
@@ -945,6 +945,9 @@ function openVoiceAppointment() {
   let rec = null;
   let draft = null; // lo entendido en el intento vigente
   let saving = false;
+  // Clientes que ya agendaron: para poner su celular solo cuando se dicta su nombre.
+  let known = [];
+  api('/api/my/clients').then((r) => { known = r.clients; if (draft && !closed && body.querySelector('.vs')) showSummary(); }).catch(() => {});
 
   function cancelPending() {
     turn++;
@@ -1133,6 +1136,7 @@ function openVoiceAppointment() {
     cancelPending();
     const mine = turn;
     const d = draft;
+    matchClient(d); // con el nombre completo y su celular antes de preguntar o confirmar
     const missing = missingOf(d);
     if (missing) {
       d.tries[missing] = (d.tries[missing] ?? 0) + 1;
@@ -1230,7 +1234,10 @@ function openVoiceAppointment() {
     };
     if (field === 'name') d.name = answerName(text) || d.name;
     else if (!d.name && p.name) d.name = p.name;
-    if (field === 'change' && /\ba nombre de\b|\bse llama\b/i.test(text) && p.name) d.name = p.name;
+    if (field === 'change' && /\ba nombre de\b|\bse llama\b/i.test(text) && p.name) {
+      d.name = p.name;
+      if (d.from) Object.assign(d, { phone: '', from: null, skipMatch: false }); // otro cliente: se busca de nuevo
+    }
     if (p.serviceId && p.serviceId !== d.serviceId) {
       d.serviceId = p.serviceId;
       changed();
@@ -1296,8 +1303,21 @@ function openVoiceAppointment() {
     if (line) line.textContent = field === 'next' ? 'Toca «Dictar otra» o «Cerrar».' : 'Toca «Guardar cita» para confirmar, o «Corregir».';
   }
 
+  /** Si falta el celular, lo busca entre los clientes por el nombre dictado. */
+  function matchClient(d) {
+    if (d.phone || d.skipMatch || d.name.trim().length < 2) return [];
+    const list = clientMatches(d.name, known);
+    if (list.length === 1) {
+      Object.assign(d, { phone: list[0].phone, name: list[0].name, from: list[0] });
+      return [];
+    }
+    return list;
+  }
+
   function showSummary(question = '') {
     const d = draft;
+    const options = matchClient(d);
+    d.options = options;
     const svc = services.find((s) => s.id === d.serviceId);
     const row = (key, label, value, ok) =>
       `<div class="vs-row ${ok ? 'ok' : 'miss'} ${asking === key ? 'asking' : ''}"><span>${label}</span><b>${esc(ok ? value : asking === key ? 'Te pregunto…' : 'Falta')}</b></div>`;
@@ -1312,8 +1332,18 @@ function openVoiceAppointment() {
         ${row('date', 'Día', d.date ? titleDate(d.date) : '', !!d.date)}
         ${row('time', 'Hora', timeText, !!timeText)}
         ${team.length ? row('staff', 'Con', team.find((s) => s.id === d.staffId)?.name ?? 'Quien esté libre', true) : ''}
-        ${d.phone ? row('phone', 'Celular', d.phone, true) : ''}
+        ${d.phone ? row('phone', 'Celular', `${prettyPhone(d.phone, b)}${d.from ? ` · ${d.from.visits ? `vino ${d.from.visits} ${d.from.visits === 1 ? 'vez' : 'veces'}` : 'ya es tu cliente'}` : ''}`, true) : ''}
       </div>
+      ${
+        d.from
+          ? '<p class="muted small vs-hint">Lo encontré entre tus clientes. <button type="button" class="link-btn" data-not-client>No es este</button></p>'
+          : options.length
+            ? `<p class="small vs-hint">¿Cuál de tus clientes es?</p><div class="chips vs-pick">${options
+                .map((c, i) => `<button type="button" class="chip" data-pick-client="${i}">${esc(c.name)} · ${esc(prettyPhone(c.phone, b))}</button>`)
+                .join('')}</div>`
+            : ''
+      }
+      ${!d.phone && canPickContact() ? '<button type="button" class="pill-btn vs-contacts" data-contacts>Elegir de mis contactos</button>' : ''}
       ${d.choices.length ? '<div class="slots" id="voice-choices" style="margin-top:12px"></div>' : ''}
       <p class="voice-confirm ${question ? 'voice-ask' : ''}" id="voice-q">${
         question ? esc(question) : complete ? 'Toca «Guardar cita» para confirmar.' : 'Completa lo que falta con «Corregir», o díctala de nuevo.'
@@ -1424,6 +1454,29 @@ function openVoiceAppointment() {
     if (e.target.closest('[data-listen]')) return listenForAppointment();
     if (e.target.closest('[data-fix]')) return fix();
     if (e.target.closest('[data-save]')) return save();
+    const picked = e.target.closest('[data-pick-client]');
+    if (picked && draft) {
+      const c = draft.options?.[Number(picked.dataset.pickClient)];
+      if (c) Object.assign(draft, { phone: c.phone, name: c.name, from: c });
+      return showSummary();
+    }
+    if (e.target.closest('[data-not-client]') && draft) {
+      Object.assign(draft, { phone: '', from: null, skipMatch: true });
+      return showSummary();
+    }
+    if (e.target.closest('[data-contacts]') && draft) {
+      const d = draft;
+      cancelPending();
+      pickContact()
+        .then((c) => {
+          if (!c?.phone || closed || draft !== d) return;
+          Object.assign(d, { phone: c.phone, from: null, skipMatch: true });
+          if (d.name.trim().length < 2 && c.name) d.name = c.name;
+          converse();
+        })
+        .catch((err) => toast(err.message || 'No pude abrir tus contactos', 'err'));
+      return;
+    }
     const alt = e.target.closest('[data-alt]');
     if (alt && draft && isHHMM(alt.dataset.alt)) {
       Object.assign(draft, { time: alt.dataset.alt, choices: [], problem: '' });
@@ -2269,6 +2322,8 @@ async function renderClients(el, ticket) {
     draw();
   });
   el.onclick = (e) => {
+    const open = e.target.closest('[data-client-key]');
+    if (open) return openClientProfile(open.dataset.clientKey);
     const chip = e.target.closest('[data-client-sort]');
     if (!chip) return;
     state.clientSort = chip.dataset.clientSort;
@@ -2294,17 +2349,159 @@ async function renderClients(el, ticket) {
     ].join('');
     return `
       <div class="client">
-        <div class="client-main">
+        <button type="button" class="client-main client-open" data-client-key="${esc(c.key)}" aria-label="Ver el perfil de ${esc(c.name)}">
           <div class="client-name">${esc(c.name)}</div>
           <div class="muted small">${facts.map(esc).join(' · ')}${c.lastService ? ` · ${esc(c.lastService)}` : ''}</div>
           ${badges ? `<div class="client-badges">${badges}</div>` : ''}
-        </div>
+        </button>
         <div class="client-actions">
           ${c.phone ? `<span class="muted small client-phone">${esc(prettyPhone(c.phone, b))}</span>
           <a class="btn btn-wa btn-sm" target="_blank" rel="noopener" href="${esc(waLink(c.phone, isAway ? invite : hello))}">${isAway ? 'Invitar' : 'WhatsApp'}</a>` : '<span class="muted small">sin celular</span>'}
         </div>
       </div>`;
   }
+}
+
+// Busca clientes por un nombre dictado: «Luis» encuentra a «Luis Pérez»; el nombre completo gana.
+function clientMatches(name, clients) {
+  const words = norm(name).split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  const withPhone = clients.filter((c) => c.phone);
+  const exact = withPhone.filter((c) => norm(c.name) === words.join(' '));
+  if (exact.length) return exact.slice(0, 4);
+  return withPhone
+    .filter((c) => {
+      const theirs = norm(c.name).split(/\s+/);
+      return words.every((w) => theirs.some((t) => t.startsWith(w)));
+    })
+    .slice(0, 4);
+}
+
+// Contactos del celular: en la app, con su permiso; en Chrome de Android, con el selector del sistema.
+const nativeContacts = () => (window.Capacitor?.isNativePlatform?.() && window.Capacitor.Plugins?.Contacts) || null;
+const canPickContact = () => Boolean(nativeContacts() || navigator.contacts?.select);
+async function pickContact() {
+  const native = nativeContacts();
+  if (native) {
+    const { contact } = await native.pickContact({ projection: { name: true, phones: true } });
+    return contact ? { name: contact.name?.display ?? '', phone: contact.phones?.[0]?.number ?? '' } : null;
+  }
+  const [c] = await navigator.contacts.select(['name', 'tel'], { multiple: false });
+  return c ? { name: c.name?.[0] ?? '', phone: c.tel?.[0] ?? '' } : null;
+}
+
+// Perfil de un cliente: cuándo vino, qué se hizo, cuánto gastó, con quién, y una nota para recordarlo.
+const dayWithYear = (d) =>
+  new Intl.DateTimeFormat('es', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${d}T12:00:00Z`));
+
+/** Resumen del historial: visitas, gasto, cada cuántos días viene y su servicio favorito. */
+function clientSummary(appts) {
+  const visits = appts.filter((a) => a.isVisit);
+  const dates = [...new Set(visits.map((a) => a.date))].sort();
+  const gaps = dates.slice(1).map((d, i) => daysBetweenISO(dates[i], d));
+  const count = {};
+  for (const a of visits) count[a.service] = (count[a.service] ?? 0) + 1;
+  const fav = Object.entries(count).sort((x, y) => y[1] - x[1])[0];
+  return {
+    visits: visits.length,
+    spent: visits.reduce((n, a) => n + a.price, 0),
+    first: dates[0] ?? null,
+    last: dates.at(-1) ?? null,
+    everyDays: gaps.length ? Math.round(gaps.reduce((n, g) => n + g, 0) / gaps.length) : null,
+    favorite: fav && fav[1] > 1 ? fav[0] : null,
+    noShows: appts.filter((a) => a.status === 'no_asistio').length,
+    next: appts.filter((a) => a.status === 'confirmada' && !a.isVisit).map((a) => a.date).sort()[0] ?? null,
+  };
+}
+
+async function openClientProfile(key) {
+  const b = state.biz;
+  const modal = document.createElement('div');
+  modal.className = 'modal';
+  modal.innerHTML = '<div class="card modal-card client-profile" role="dialog" aria-modal="true" aria-label="Perfil del cliente"><div class="spinner"></div></div>';
+  document.body.append(modal);
+  document.body.style.overflow = 'hidden';
+  const card = modal.firstElementChild;
+  const close = () => {
+    modal.remove();
+    document.body.style.overflow = '';
+    document.removeEventListener('keydown', onKey);
+  };
+  const onKey = (e) => e.key === 'Escape' && close();
+  document.addEventListener('keydown', onKey);
+  modal.addEventListener('click', (e) => {
+    if (e.target === modal || e.target.closest('[data-close]')) close();
+  });
+
+  let p;
+  try {
+    p = await api(`/api/my/clients/profile?key=${encodeURIComponent(key)}`);
+  } catch (err) {
+    card.innerHTML = `<p>${esc(err.message)}</p><div class="actions" style="justify-content:flex-end"><button type="button" class="btn btn-ghost" data-close>Cerrar</button></div>`;
+    return;
+  }
+  const sum = clientSummary(p.appointments);
+  const fact = (v, l) => `<div class="stat"><b>${esc(v)}</b><span>${esc(l)}</span></div>`;
+  const hello = `¡Hola, ${p.name.split(' ')[0]}! Te escribimos de ${b.name}.`;
+  card.innerHTML = `
+    <div class="cp-head">
+      <div>
+        <h3 style="margin:0">${esc(p.name)}</h3>
+        <div class="muted small">${p.phone ? esc(prettyPhone(p.phone, b)) : 'sin celular'}${sum.first ? ` · cliente desde ${esc(dayWithYear(sum.first))}` : ''}</div>
+      </div>
+      <button type="button" class="btn btn-ghost btn-sm" data-close aria-label="Cerrar">Cerrar</button>
+    </div>
+    <div class="stats stats4 cp-stats">
+      ${fact(String(sum.visits), sum.visits === 1 ? 'visita' : 'visitas')}
+      ${fact(money(sum.spent, b), 'gastado en total')}
+      ${fact(sum.last ? agoText(daysBetweenISO(sum.last, p.today)) : '—', 'última visita')}
+      ${fact(sum.everyDays ? `cada ${sum.everyDays} días` : '—', 'suele volver')}
+    </div>
+    ${[
+      sum.favorite ? `Casi siempre se hace <b>${esc(sum.favorite)}</b>.` : '',
+      sum.next ? `Tiene cita el <b>${esc(longDate(sum.next))}</b>.` : '',
+      sum.noShows ? `Faltó ${sum.noShows} ${sum.noShows === 1 ? 'vez' : 'veces'} sin avisar.` : '',
+    ].filter(Boolean).map((t) => `<p class="small cp-line">${t}</p>`).join('')}
+    <form class="cp-note" novalidate>
+      <label for="cp-note">Notas sobre ${esc(p.name.split(' ')[0])} <span class="muted">(solo las ves tú)</span></label>
+      <textarea id="cp-note" name="note" maxlength="1000" rows="3" placeholder="Ej.: degradado bajo, máquina 1 a los lados, le gusta conversar de béisbol">${esc(p.note)}</textarea>
+      <div class="actions" style="justify-content:space-between;align-items:center;margin-top:8px">
+        <span class="muted small" id="cp-saved">${p.noteAt ? `Guardada ${esc(since(p.noteAt))}` : ''}</span>
+        <button type="submit" class="btn btn-sm">Guardar nota</button>
+      </div>
+    </form>
+    <h4 class="cp-title">Historial</h4>
+    <div class="cp-history">
+      ${p.appointments
+        .map(
+          (a) => `
+        <div class="cp-visit">
+          <div class="cp-when"><b>${esc(dayWithYear(a.date))}</b><span class="muted small">${esc(fmtTime(hhmm(a.start), b))}</span></div>
+          <div class="cp-what">
+            <div>${esc(a.service)} · ${esc(money(a.price, b))}${a.staffName ? ` <span class="muted">· con ${esc(a.staffName)}</span>` : ''}</div>
+            ${a.note ? `<div class="muted small">«${esc(a.note)}»</div>` : ''}
+          </div>
+          <span class="badge badge-${a.isVisit ? 'completada' : a.status}">${a.isVisit ? 'Vino' : esc(STATUS_LABEL[a.status] ?? a.status)}</span>
+        </div>`,
+        )
+        .join('')}
+    </div>
+    ${p.phone ? `<div class="actions" style="justify-content:flex-end;margin-top:16px"><a class="btn btn-wa" target="_blank" rel="noopener" href="${esc(waLink(p.phone, hello))}">WhatsApp</a></div>` : ''}`;
+
+  const form = card.querySelector('.cp-note');
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const done = busy(form.querySelector('[type=submit]'));
+    try {
+      await api('/api/my/clients/note', { method: 'PUT', body: { key: p.key, note: form.note.value } });
+      card.querySelector('#cp-saved').textContent = 'Guardada ahora';
+      toast('Nota guardada');
+    } catch (err) {
+      toast(err.message, 'err');
+    } finally {
+      done();
+    }
+  });
 }
 
 const norm = (t) => String(t).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();

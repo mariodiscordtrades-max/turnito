@@ -3,9 +3,11 @@
   "private": true,
   "description": "App de Android de Vení (Capacitor): abre la web de Vení dentro de la app y recibe avisos nativos por Firebase.",
   "scripts": {
-    "sync": "cap sync android"
+    "sync": "cap sync android",
+    "postinstall": "node scripts/fix-contacts-plugin.cjs"
   },
   "dependencies": {
+    "@capacitor-community/contacts": "^8.0.0",
     "@capacitor/android": "9.1.1",
     "@capacitor/core": "9.1.1",
     "@capacitor/filesystem": "9.0.0",

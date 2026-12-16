@@ -54,6 +54,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Dictar citas con la voz (el micrófono se pide solo al usarlo). -->
+    <!-- Elegir un cliente de la agenda del celular al dictar una cita -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- «Cerca de mí» y ubicar el local desde el panel -->

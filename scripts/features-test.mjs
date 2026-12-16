@@ -211,5 +211,37 @@ if (nowMin < 40) {
   }
 }
 
+// ----- Perfil del cliente y notas -----
+{
+  const cel = phone(77);
+  for (const [date, svc] of [[tue, corte.id], [wed, barba.id]]) {
+    const time = (await slots(svc, date)).at(-1);
+    const r = await call('POST', '/api/my/appointments', { serviceId: svc, date, time, name: 'Luis Perfil', phone: cel, note: '', staffId: null });
+    check(`cita para el perfil (${date})`, r[0], 201);
+  }
+  const { clients } = (await call('GET', '/api/my/clients'))[1];
+  const luis = clients.find((c) => c.name === 'Luis Perfil');
+  check('el cliente aparece una vez con sus 2 citas', luis?.total, 2);
+  let p = await call('GET', `/api/my/clients/profile?key=${encodeURIComponent(luis.key)}`);
+  check('perfil: historial con servicios y precios', [p[0], p[1].appointments.map((a) => [a.date, a.service, a.price])], [200, [[wed, 'Barba', 5], [tue, 'Corte', 10]]]);
+  check('perfil: sin nota al principio', p[1].note, '');
+  check('guardar nota', (await call('PUT', '/api/my/clients/note', { key: luis.key, note: 'Degradado bajo, máquina 1' }))[0], 200);
+  p = await call('GET', `/api/my/clients/profile?key=${encodeURIComponent(luis.key)}`);
+  check('la nota queda guardada', p[1].note, 'Degradado bajo, máquina 1');
+  check('cambiar la nota', (await call('PUT', '/api/my/clients/note', { key: luis.key, note: 'Ahora con barba' }))[0], 200);
+  check('nota cambiada', (await call('GET', `/api/my/clients/profile?key=${encodeURIComponent(luis.key)}`))[1].note, 'Ahora con barba');
+  check('nota de un cliente que no existe', (await call('PUT', '/api/my/clients/note', { key: '580000000000', note: 'x' }))[0], 404);
+  check('perfil de un cliente que no existe', (await call('GET', '/api/my/clients/profile?key=nadie'))[0], 404);
+  check('nota demasiado larga', (await call('PUT', '/api/my/clients/note', { key: luis.key, note: 'x'.repeat(1001) }))[0], 400);
+  // Otro negocio no puede leer ni escribir clientes ajenos.
+  const mine = cookie;
+  cookie = '';
+  await call('POST', '/api/auth/register', { name: 'Otra Dueña', email: `otro-${run}@example.test`, password: 'prueba-1234', terms: true });
+  await call('POST', '/api/my/business', { name: `Otra ${run}`, category: 'barberia', country: 'VE', city: 'Maracaibo', address: '', whatsapp: '0414-7654321', description: '', capacity: 1 });
+  check('otro negocio no ve el perfil', (await call('GET', `/api/my/clients/profile?key=${encodeURIComponent(luis.key)}`))[0], 404);
+  check('otro negocio no escribe la nota', (await call('PUT', '/api/my/clients/note', { key: luis.key, note: 'hack' }))[0], 404);
+  cookie = mine;
+}
+
 console.log(failures ? `\n${failures} fallo(s)` : '\nTodo correcto');
 process.exit(failures ? 1 : 0);
