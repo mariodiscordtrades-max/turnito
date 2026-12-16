@@ -114,7 +114,9 @@ p { margin: 0 0 1rem; }
 .btn-danger:hover { background: var(--err-soft); border-color: #e7aea5; }
 .btn-block { width: 100%; }
 .btn.is-loading { color: transparent; pointer-events: none; }
-.btn.is-loading::after { content: ''; position: absolute; width: 18px; height: 18px; border: 2.5px solid rgba(255, 255, 255, 0.45); border-top-color: #fff; border-radius: 50%; animation: spin 0.7s linear infinite; -webkit-mask: none; mask: none; background: none; }
+.btn.is-loading::after { content: ''; position: absolute; width: 18px; height: 18px; -webkit-mask: none; mask: none; background: url(/img/cargando-btn.svg) center / contain no-repeat; }
+/* En botones claros el trazo blanco no se vería: se oscurece. */
+.btn-ghost.is-loading::after, .btn-light.is-loading::after, .btn-danger.is-loading::after { filter: brightness(0); opacity: 0.6; }
 .ripple { position: absolute; border-radius: 50%; background: currentColor; opacity: 0.22; transform: scale(0); animation: ripple 0.65s ease-out forwards; pointer-events: none; }
 
 /* Formularios */
@@ -528,7 +530,8 @@ textarea { resize: vertical; min-height: 80px; }
 .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 .toast.err { background: var(--err); }
 
-.spinner { width: 22px; height: 22px; border: 3px solid var(--line); border-top-color: var(--brand); border-radius: 50%; animation: spin 0.7s linear infinite; margin: 24px auto; }
+/* Carga: el logo de Vení se dibuja solo (la animación vive dentro del SVG). */
+.spinner { width: 44px; height: 44px; background: url(/img/cargando.svg) center / contain no-repeat; margin: 24px auto; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
 @media (max-width: 860px) {

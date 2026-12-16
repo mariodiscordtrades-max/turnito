@@ -13,3 +13,7 @@ android-app/android/app/google-services.json
 
 # Videos de /brag (locales)
 brag-output*/
+
+# Investigaciones (locales, no subir)
+research_notes/
+reports/
