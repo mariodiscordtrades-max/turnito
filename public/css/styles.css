@@ -625,6 +625,8 @@ h3 { font-weight: 700; letter-spacing: -0.02em; }
 .vs-hint .link-btn { margin: 0 0 0 6px; }
 .vs-pick { display: flex; flex-wrap: wrap; gap: 6px; }
 .vs-contacts { margin-top: 10px; }
+#m-known { margin: -4px 0 12px; }
+.add-contacts { margin: 0 0 14px; }
 .vs-row span { color: var(--muted); font-size: 0.9rem; }
 .vs-row b { text-align: right; }
 .vs-row.ok b::before { content: '✓ '; color: var(--ok); }

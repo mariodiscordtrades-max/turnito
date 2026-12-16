@@ -812,6 +812,8 @@ function openAddAppointment(prefill = {}) {
         <div class="field"><label for="m-name">Nombre del cliente</label><input id="m-name" name="name" autocomplete="off" required></div>
         <div class="field"><label for="m-phone">Celular <span class="muted">(opcional)</span></label><input id="m-phone" name="phone" type="tel" placeholder="${b.country === 'VE' ? '0414-1234567' : ''}" autocomplete="off"></div>
       </div>
+      <div class="chips vs-pick" id="m-known" hidden></div>
+      ${canPickContact() ? '<button type="button" class="pill-btn add-contacts" data-contacts>Elegir de mis contactos</button>' : ''}
       <div class="field"><label for="m-note">Nota <span class="muted">(opcional)</span></label><input id="m-note" name="note" maxlength="300"></div>
       <div class="actions" style="justify-content:flex-end">
         <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
@@ -870,6 +872,42 @@ function openAddAppointment(prefill = {}) {
   if (prefill.date && prefill.date >= today) form.date.value = prefill.date;
   form.name.value = prefill.name ?? '';
   form.phone.value = prefill.phone ?? '';
+
+  // Al escribir el nombre, sugiere clientes que ya vinieron (con su celular); o elegir de los contactos.
+  let known = [];
+  let options = [];
+  const knownBox = modal.querySelector('#m-known');
+  const suggest = () => {
+    options = form.phone.value.trim() ? [] : clientMatches(form.name.value, known);
+    knownBox.hidden = !options.length;
+    knownBox.innerHTML = options
+      .map((c, i) => `<button type="button" class="chip" data-known="${i}">${esc(c.name)} · ${esc(prettyPhone(c.phone, b))}</button>`)
+      .join('');
+  };
+  api('/api/my/clients').then((r) => { known = r.clients; suggest(); }).catch(() => {});
+  form.name.addEventListener('input', suggest);
+  form.phone.addEventListener('input', suggest);
+  modal.addEventListener('click', (e) => {
+    const k = e.target.closest('[data-known]');
+    if (k) {
+      const c = options[Number(k.dataset.known)];
+      if (c) {
+        form.name.value = c.name;
+        form.phone.value = prettyPhone(c.phone, b);
+      }
+      return suggest();
+    }
+    if (e.target.closest('[data-contacts]')) {
+      pickContact()
+        .then((c) => {
+          if (!c?.phone) return;
+          form.phone.value = c.phone;
+          if (form.name.value.trim().length < 2 && c.name) form.name.value = c.name;
+          suggest();
+        })
+        .catch((err) => toast(err.message || 'No pude abrir tus contactos', 'err'));
+    }
+  });
   fillStaff(prefill.staffId ?? (state.staffFilter || null));
   form.serviceId.onchange = () => {
     fillStaff(staffBox?.value);
