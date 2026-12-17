@@ -34,7 +34,12 @@ const UNITS = {
   veintitres: 23, veinticuatro: 24, veinticinco: 25, veintiseis: 26, veintisiete: 27, veintiocho: 28,
   veintinueve: 29,
 };
-const TENS = { treinta: 30, cuarenta: 40, cincuenta: 50 };
+const TENS = { treinta: 30, cuarenta: 40, cincuenta: 50, sesenta: 60, setenta: 70, ochenta: 80, noventa: 90 };
+// Para los celulares dictados en grupos: "cero cuatro catorce, ciento veintitrés, cuarenta y cinco…".
+const HUNDREDS = {
+  cien: 100, ciento: 100, doscientos: 200, trescientos: 300, cuatrocientos: 400, quinientos: 500,
+  seiscientos: 600, setecientos: 700, ochocientos: 800, novecientos: 900,
+};
 
 /**
  * Cambia números escritos con letras por cifras: "cuatro y cuarenta y cinco" → "4 y 45".
@@ -45,7 +50,23 @@ export function wordsToDigits(text) {
   const out = [];
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
-    if (w in TENS) {
+    if (w in HUNDREDS) {
+      // "ciento veintitrés" → 123, "cuatrocientos doce" → 412, "ciento cuarenta y cinco" → 145
+      let n = HUNDREDS[w];
+      const next = words[i + 1];
+      if (next in TENS) {
+        n += TENS[next];
+        i++;
+        if (words[i + 1] === 'y' && UNITS[words[i + 2]] > 0 && UNITS[words[i + 2]] < 10) {
+          n += UNITS[words[i + 2]];
+          i += 2;
+        }
+      } else if (next in UNITS && UNITS[next] > 0) {
+        n += UNITS[next];
+        i++;
+      }
+      out.push(String(n));
+    } else if (w in TENS) {
       let n = TENS[w];
       // "treinta y cinco" → 35
       if (words[i + 1] === 'y' && words[i + 2] in UNITS && UNITS[words[i + 2]] < 10 && UNITS[words[i + 2]] > 0) {
@@ -95,7 +116,7 @@ function dayOfMonth(today, day, month) {
 }
 
 // "por la mañana", "en la tarde"…: momento del día, no la fecha de mañana.
-const DAYPART = /\b(?:por|en|de) la (mañana|tarde|noche)\b/;
+const DAYPART = /\b(?:(?:por|en|de) la|esta) (mañana|tarde|noche)\b/;
 
 /** Busca la fecha en el texto (ya sin la hora, para no confundir "de la mañana" con "mañana"). */
 export function findDate(text, today) {
@@ -123,7 +144,7 @@ export function findDate(text, today) {
   }
 
   if (/\bmañana\b/.test(t)) return addDays(today, 1);
-  if (/\bhoy\b/.test(t)) return today;
+  if (/\bhoy\b/.test(t) || /\besta (mañana|tarde|noche)\b/.test(text)) return today;
 
   // "el día 15" o "para el 15"
   m = t.match(/\b(?:el dia|el|para el)\s+(\d{1,2})\b(?!\s*(?::|y\s+\d|de la|am|pm|hora|minuto))/);
@@ -189,8 +210,15 @@ const PHONE = /(?:\+\s?\d{1,3}[\s-]?\d{3}|\b0\d{3})[\s-]?\d{3}[\s-]?\d{2}[\s-]?\
 
 export function findPhone(t) {
   const m = t.match(PHONE);
-  if (!m) return { phone: '', rest: t };
-  return { phone: m[0].replace(/[\s-]/g, ''), rest: t.replace(m[0], ' ') };
+  if (m) return { phone: m[0].replace(/[\s-]/g, ''), rest: t.replace(m[0], ' ') };
+  // Dictado en pedazos: "0 4 14 1 2 3 4 5 6 7" o "0414 123 45 67" ("uno" también cuenta como 1).
+  for (const run of t.matchAll(/(?:\b(?:\d+|uno|un)\b[\s-]*){3,}/g)) {
+    const digits = run[0].replace(/\bun[o]?\b/g, '1').replace(/\D/g, '');
+    const said = /(?:numero|celular|telefono|cel|whatsapp|tlf)(?:\s+es)?\s*$/.test(t.slice(0, run.index));
+    const phone = digits.length === 10 && digits.startsWith('4') ? `0${digits}` : digits;
+    if (/^0\d{10}$/.test(phone) || (said && /^(?:58)?\d{10,11}$/.test(phone))) return { phone, rest: t.replace(run[0], ' ') };
+  }
+  return { phone: '', rest: t };
 }
 
 // ---------- Servicio ----------
@@ -224,14 +252,15 @@ const NOT_NAME = new Set([
   'señor', 'señora', 'senor', 'senora', 'sr', 'sra', 'don', 'doña', 'dona', 'nombre', 'de', 'del', 'a', 'al', 'con', 'y',
   'quiero', 'nueva', 'nuevo', 'otra', 'otro', 'este', 'esta', 'proximo', 'las', 'los', 'por', 'favor', 'mi', 'su',
   'media', 'cuarto', 'tarde', 'noche', 'mediodia', 'madrugada', 'am', 'pm', 'numero', 'celular', 'telefono', 'es',
-  'en', 'punto', 'tipo', 'como', 'eso', 'semana', 'dia',
+  'en', 'punto', 'tipo', 'como', 'eso', 'semana', 'dia', 'pa', 'esta', 'llega', 'hola', 'oye', 'bueno', 'ok', 'okey',
+  'anotame', 'anotale', 'agendame', 'agendale', 'agregame', 'agregale', 'apuntame', 'apuntale', 'reservame', 'reservale', 'ponle',
   ...Object.keys(DAY_NAMES), ...Object.keys(MONTHS), ...Object.keys(UNITS), ...Object.keys(TENS),
 ]);
 // Partículas de apellidos compuestos: "Jesús de la Cruz", "Ana del Valle".
 const PARTICLES = new Set(['de', 'del', 'la', 'los', 'las']);
 const NAME_WORD = String.raw`\p{L}[\p{L}'-]*`;
 const VERBS = '(?:quiere|quisiera|necesita|viene|vendrá|vendra|va a venir|desea|pide|pidió|pidio|tiene|reservó|reservo|reserva|agendó|agendo)';
-const COMMANDS = '(?:anot[aá]|ag[eé]nd[aá]|agr[eé]g[aá]|p[oó]n|apunt[aá]|reserv[aá])(?:me|le)?';
+const COMMANDS = '(?:an[oó]t[aá]|ag[eé]nd[aá]|agr[eé]g[aá]|p[oó]n|ap[uú]nt[aá]|res[eé]rv[aá])(?:me|le)?';
 const capitalize = (w) => w.charAt(0).toUpperCase() + w.slice(1);
 
 /** Busca el nombre del cliente en el texto original (conserva tildes y mayúsculas). */
@@ -276,6 +305,7 @@ export function findName(original, serviceWords = new Set()) {
     [`${B}(?:cita|turno|hora|espacio)\\s+(?:para|a)\\s+${X}`],
     [`(?:^|\\s)${X}\\s+${VERBS}(?![\\p{L}])`, true],
     [`${B}${COMMANDS}\\s+(?:a\\s+)?${X}`],
+    [`${B}(?:viene|llega|vendrá|vendra)\\s+(?:el|la)?\\s*${X}`],
     [`${B}para\\s+${X}`],
   ];
   for (const [src, beforeVerb] of patterns) {
@@ -301,7 +331,12 @@ export function findName(original, serviceWords = new Set()) {
  * @param {string} text Lo que entendió el reconocimiento de voz.
  * @param {{ services: {id:number,name:string}[], today: string }} ctx
  */
-export function parseVoice(text, { services, today, staff = [], nowMin = null }) {
+export function parseVoice(said, { services, today, staff = [], nowMin = null }) {
+  // Como se habla: "pa' mañana" → "para mañana", "en la tardecita" → "en la tarde".
+  const text = String(said)
+    .replace(/(^|\s)pa'?(?=\s)/giu, '$1para')
+    .replace(/(^|\s)pa'?l(?=\s)/giu, '$1para el')
+    .replace(/\b(tarde|noche|mañan)(?:ita|cita)\b/giu, (_, w) => (w.toLowerCase() === 'mañan' ? 'mañana' : w));
   const t0 = wordsToDigits(normalize(text));
   const { phone, rest: t1 } = findPhone(t0);
   // "en una hora", "ahorita": hora relativa a este momento (solo si sabemos la hora actual).
@@ -310,13 +345,26 @@ export function parseVoice(text, { services, today, staff = [], nowMin = null })
   const { times, rest: t2 } = rel ? { times: [rel.time], rest: rel.rest } : findTime(t1);
   return {
     text,
-    name: findName(text, serviceWords) || leadingName(text, serviceWords),
+    name: findName(text, serviceWords) || leadingName(text, serviceWords) || capitalName(text, serviceWords),
     serviceId: findService(t2, services),
     date: findDate(t2, today) ?? (rel ? today : null),
     times,
     phone,
     staffId: findStaff(t0, staff),
   };
+}
+
+/** "mañana a las 9 Jhonny corte": el reconocimiento escribe los nombres con mayúscula; se toma el primero. */
+function capitalName(text, serviceWords) {
+  const words = String(text).replace(/[¿?¡!,;.:"“”]/g, ' ').trim().split(/\s+/).slice(1);
+  const kept = [];
+  for (const w of words) {
+    const plain = normalize(w);
+    const ok = /^\p{Lu}\p{Ll}/u.test(w) && !NOT_NAME.has(plain) && !serviceWords.has(stem(plain));
+    if (ok && kept.length < 3) kept.push(w);
+    else if (kept.length) break;
+  }
+  return kept.join(' ');
 }
 
 /** "Carlos Pérez corte mañana…": nombre al comienzo, sin verbo, hasta la primera palabra que no es nombre. */

@@ -809,11 +809,10 @@ function openAddAppointment(prefill = {}) {
       ${activeStaff().length ? '<div class="field"><label for="m-staff">Profesional</label><select id="m-staff" name="staffId"></select></div>' : ''}
       <div class="field"><label>Hora</label><div class="slots" id="m-slots"></div></div>
       <div class="field-row">
-        <div class="field"><label for="m-name">Nombre del cliente</label><input id="m-name" name="name" autocomplete="off" required></div>
-        <div class="field"><label for="m-phone">Celular <span class="muted">(opcional)</span></label><input id="m-phone" name="phone" type="tel" placeholder="${b.country === 'VE' ? '0414-1234567' : ''}" autocomplete="off"></div>
+        <div class="field"><label for="m-name">Nombre del cliente</label><input id="m-name" name="name" autocomplete="off" required>
+          <div class="known-list" id="m-known" role="listbox" aria-label="Tus clientes" hidden></div></div>
+        <div class="field"><div class="label-row"><label for="m-phone">Celular <span class="muted">(opcional)</span></label>${canPickContact() ? '<button type="button" class="link-btn add-contacts" data-contacts>Elegir de contactos</button>' : ''}</div><input id="m-phone" name="phone" type="tel" placeholder="${b.country === 'VE' ? '0414-1234567' : ''}" autocomplete="off"></div>
       </div>
-      <div class="chips vs-pick" id="m-known" hidden></div>
-      ${canPickContact() ? '<button type="button" class="pill-btn add-contacts" data-contacts>Elegir de mis contactos</button>' : ''}
       <div class="field"><label for="m-note">Nota <span class="muted">(opcional)</span></label><input id="m-note" name="note" maxlength="300"></div>
       <div class="actions" style="justify-content:flex-end">
         <button type="button" class="btn btn-ghost" data-close>Cancelar</button>
@@ -880,9 +879,9 @@ function openAddAppointment(prefill = {}) {
   const suggest = () => {
     options = form.phone.value.trim() ? [] : clientMatches(form.name.value, known);
     knownBox.hidden = !options.length;
-    knownBox.innerHTML = options
-      .map((c, i) => `<button type="button" class="chip" data-known="${i}">${esc(c.name)} · ${esc(prettyPhone(c.phone, b))}</button>`)
-      .join('');
+    knownBox.innerHTML = `<div class="known-title">Tus clientes</div>${options
+      .map((c, i) => `<button type="button" class="known-row" role="option" data-known="${i}">${avatarHtml({ name: c.name }, 'avatar-sm')}<span><b>${esc(c.name)}</b><small>${esc(prettyPhone(c.phone, b))}${c.visits ? ` · ${c.visits} ${c.visits === 1 ? 'visita' : 'visitas'}` : ''}</small></span></button>`)
+      .join('')}`;
   };
   api('/api/my/clients').then((r) => { known = r.clients; suggest(); }).catch(() => {});
   form.name.addEventListener('input', suggest);
@@ -1000,7 +999,7 @@ function openVoiceAppointment() {
    * Escucha una frase. Devuelve el texto final, '' si no oyó nada, o null si otra acción
    * la reemplazó mientras tanto. onStart avisa cuando el micrófono de verdad está abierto.
    */
-  async function listen({ onPartial, onStart } = {}) {
+  async function listen({ onPartial, onStart, choose } = {}) {
     const prev = rec;
     cancelPending();
     const mine = turn;
@@ -1014,7 +1013,7 @@ function openVoiceAppointment() {
       rec = r;
       r.lang = lang;
       r.interimResults = true;
-      r.maxAlternatives = 1;
+      r.maxAlternatives = choose ? 4 : 1; // con «choose» se queda con la versión que mejor se entiende
       let finalText = '';
       let failure = null;
       const alive = () => mine === turn && !closed;
@@ -1022,7 +1021,10 @@ function openVoiceAppointment() {
       r.onresult = (e) => {
         if (!alive()) return;
         let interim = '';
-        for (const res of e.results) (res.isFinal ? (finalText = res[0].transcript) : (interim += res[0].transcript));
+        for (const res of e.results) {
+          if (!res.isFinal) interim += res[0].transcript;
+          else finalText = choose ? choose(Array.from({ length: res.length }, (_, i) => res[i].transcript)) : res[0].transcript;
+        }
         onPartial?.(finalText || interim);
       };
       r.onerror = (e) => {
@@ -1086,6 +1088,7 @@ function openVoiceAppointment() {
           live.textContent = 'Te escucho…';
         },
         onPartial: (t) => (live.textContent = `«${t}»`),
+        choose: bestHeard,
       });
       if (text === null) return; // otra acción tomó el control
       if (!text) return showListening('No te oí. Toca el micrófono e inténtalo otra vez.');
@@ -1137,6 +1140,16 @@ function openVoiceAppointment() {
   const team = activeStaff();
   const now = () => minutesNow(b.tz);
   const parse = (text) => parseVoice(text, { services, today, staff: team, nowMin: now() });
+  /** De lo que creyó oír el reconocimiento, la versión con más datos útiles (un cliente conocido suma). */
+  const bestHeard = (alts) => {
+    const score = (t) => {
+      const p = parse(t);
+      return (p.name ? 2 : 0) + (p.serviceId ? 2 : 0) + (p.date ? 1 : 0) + (p.times.length ? 1 : 0) + (p.phone ? 1 : 0) + (clientMatches(p.name, known).length === 1 ? 2 : 0);
+    };
+    let best = alts[0] ?? '';
+    for (const t of alts.slice(1)) if (score(t) > score(best)) best = t; // a igualdad gana la primera (la más segura)
+    return best;
+  };
   let asking = null; // dato que se está preguntando ('name', 'service', 'date', 'time', 'choice', 'retry', 'confirm', 'next')
 
   /** Primer intento: todo lo que se dijo de una vez. */
@@ -1183,6 +1196,16 @@ function openVoiceAppointment() {
       const lead = d.lead ?? '';
       d.lead = '';
       return ask(missing, `${lead}${d.tries[missing] > 1 && !lead ? 'No te entendí. ' : ''}${q}`, mine);
+    }
+    // Dos o más clientes con ese nombre: se pregunta cuál antes de seguir (dos intentos; después se elige tocando).
+    const same = matchClient(d);
+    if (same.length > 1) {
+      d.options = same;
+      d.tries.client = (d.tries.client ?? 0) + 1;
+      if (d.tries.client <= 2) {
+        const names = same.map((c) => c.name).join(', ').replace(/, ([^,]*)$/, ' o $1');
+        return ask('client', `${d.tries.client > 1 ? 'No te entendí. ' : ''}Tienes ${same.length} clientes con ese nombre: ${names}. ¿Cuál es? Si es alguien nuevo, di «nuevo».`, mine);
+      }
     }
     if (!d.checked) {
       body.innerHTML = '<div class="spinner"></div>';
@@ -1261,6 +1284,12 @@ function openVoiceAppointment() {
     asking = null;
     const d = draft;
     d.heard.push(text);
+    if (field === 'client') {
+      const pick = whichClient(text, d.options ?? []);
+      if (pick === 'new') d.skipMatch = true;
+      else if (pick) Object.assign(d, { phone: pick.phone, name: pick.name, from: pick });
+      return converse();
+    }
     const p = parse(text);
     let moved = false; // cambió el día, el servicio o el profesional: las horas ofrecidas ya no valen
     const changed = (move = true) => {
@@ -1376,12 +1405,12 @@ function openVoiceAppointment() {
         d.from
           ? '<p class="muted small vs-hint">Lo encontré entre tus clientes. <button type="button" class="link-btn" data-not-client>No es este</button></p>'
           : options.length
-            ? `<p class="small vs-hint">¿Cuál de tus clientes es?</p><div class="chips vs-pick">${options
-                .map((c, i) => `<button type="button" class="chip" data-pick-client="${i}">${esc(c.name)} · ${esc(prettyPhone(c.phone, b))}</button>`)
+            ? `<div class="known-list vs-known"><div class="known-title">¿Cuál de tus clientes es?</div>${options
+                .map((c, i) => `<button type="button" class="known-row" data-pick-client="${i}">${avatarHtml({ name: c.name }, 'avatar-sm')}<span><b>${esc(c.name)}</b><small>${esc(prettyPhone(c.phone, b))}${c.visits ? ` · ${c.visits} ${c.visits === 1 ? 'visita' : 'visitas'}` : ''}</small></span></button>`)
                 .join('')}</div>`
             : ''
       }
-      ${!d.phone && canPickContact() ? '<button type="button" class="pill-btn vs-contacts" data-contacts>Elegir de mis contactos</button>' : ''}
+      ${!d.phone && canPickContact() ? `<button type="button" class="pill-btn vs-contacts" data-contacts>${options.length ? 'No está aquí: elegir de mis contactos' : 'Elegir su número de mis contactos'}</button>` : ''}
       ${d.choices.length ? '<div class="slots" id="voice-choices" style="margin-top:12px"></div>' : ''}
       <p class="voice-confirm ${question ? 'voice-ask' : ''}" id="voice-q">${
         question ? esc(question) : complete ? 'Toca «Guardar cita» para confirmar.' : 'Completa lo que falta con «Corregir», o díctala de nuevo.'
@@ -2388,9 +2417,12 @@ async function renderClients(el, ticket) {
     return `
       <div class="client">
         <button type="button" class="client-main client-open" data-client-key="${esc(c.key)}" aria-label="Ver el perfil de ${esc(c.name)}">
-          <div class="client-name">${esc(c.name)}</div>
-          <div class="muted small">${facts.map(esc).join(' · ')}${c.lastService ? ` · ${esc(c.lastService)}` : ''}</div>
-          ${badges ? `<div class="client-badges">${badges}</div>` : ''}
+          ${avatarHtml({ name: c.name }, 'avatar-sm client-avatar')}
+          <span class="client-text">
+            <span class="client-name">${esc(c.name)}</span>
+            <span class="muted small">${facts.map(esc).join(' · ')}${c.lastService ? ` · ${esc(c.lastService)}` : ''}</span>
+            ${badges ? `<span class="client-badges">${badges}</span>` : ''}
+          </span>
         </button>
         <div class="client-actions">
           ${c.phone ? `<span class="muted small client-phone">${esc(prettyPhone(c.phone, b))}</span>
@@ -2401,18 +2433,37 @@ async function renderClients(el, ticket) {
 }
 
 // Busca clientes por un nombre dictado: «Luis» encuentra a «Luis Pérez»; el nombre completo gana.
+/** "el de Pérez", "Luis Prueba", "el segundo", "es nuevo": a cuál de los clientes parecidos se refiere. */
+function whichClient(text, options) {
+  const said = norm(text).split(/\s+/).map(sounds);
+  if (said.some((w) => /^(ningun[oa]?|nueb[oa]|otr[oa])$/.test(w))) return 'new';
+  const order = ['primer', 'segund', 'tercer', 'cuart'].findIndex((o) => said.some((w) => w.startsWith(o)));
+  if (order >= 0 && options[order]) return options[order];
+  if (said.some((w) => w.startsWith('ultim'))) return options.at(-1) ?? null;
+  // Solo cuentan las palabras que distinguen a uno de los otros ("Pérez" sí, "Luis" no).
+  const words = options.map((c) => norm(c.name).split(/\s+/).map(sounds));
+  const hits = options.filter((c, i) => words[i].some((w) => w.length >= 3 && said.includes(w) && words.filter((o) => o.includes(w)).length === 1));
+  return hits.length === 1 ? hits[0] : null;
+}
+
+// Cómo suena un nombre: el reconocimiento escribe "Jhonny", "Johnny" o "Yony" para la misma persona.
+const sounds = (w) =>
+  norm(w).replace(/h/g, '').replace(/ll|y/g, 'i').replace(/v/g, 'b').replace(/z|c(?=[ei])/g, 's').replace(/qu|c|k/g, 'k').replace(/(.)\1+/g, '$1').replace(/^j(?=[aeiou])/, 'i');
+
 function clientMatches(name, clients) {
   const words = norm(name).split(/\s+/).filter(Boolean);
   if (!words.length) return [];
   const withPhone = clients.filter((c) => c.phone);
   const exact = withPhone.filter((c) => norm(c.name) === words.join(' '));
   if (exact.length) return exact.slice(0, 4);
-  return withPhone
-    .filter((c) => {
-      const theirs = norm(c.name).split(/\s+/);
-      return words.every((w) => theirs.some((t) => t.startsWith(w)));
-    })
-    .slice(0, 4);
+  const byWords = (same) => withPhone.filter((c) => {
+    const theirs = norm(c.name).split(/\s+/);
+    return words.every((w) => theirs.some((t) => same(w, t)));
+  });
+  const prefix = byWords((w, t) => t.startsWith(w));
+  if (prefix.length) return prefix.slice(0, 4);
+  // Si no, por cómo suena (solo palabras de 3 letras o más, para no confundir iniciales).
+  return byWords((w, t) => w.length >= 3 && sounds(t).startsWith(sounds(w))).slice(0, 4);
 }
 
 // Contactos del celular: en la app, con su permiso; en Chrome de Android, con el selector del sistema.
@@ -2427,10 +2478,9 @@ function contactList(all) {
     modal.className = 'modal contact-modal';
     modal.innerHTML = `
       <div class="card modal-card" role="dialog" aria-modal="true" aria-labelledby="ct-title">
-        <h2 id="ct-title">Mis contactos</h2>
+        <div class="cp-head" style="margin-bottom:4px"><h3 id="ct-title" style="flex:1;margin:0">Mis contactos <span class="muted small">${all.length}</span></h3><button type="button" class="cp-close" data-close aria-label="Cerrar">✕</button></div>
         <input class="ct-search" type="search" placeholder="Buscar por nombre o número" aria-label="Buscar contacto" autocomplete="off">
         <div class="ct-list" role="list"></div>
-        <div class="actions" style="justify-content:flex-end"><button type="button" class="btn btn-ghost" data-close>Cancelar</button></div>
       </div>`;
     document.body.append(modal);
     const list = modal.querySelector('.ct-list');
@@ -2441,7 +2491,7 @@ function contactList(all) {
       const digits = search.value.replace(/\D/g, '');
       shown = all.filter((c) => (digits.length >= 3 && c.phone.replace(/\D/g, '').includes(digits)) || (words.length && words.every((w) => norm(c.name).includes(w))) || !search.value.trim()).slice(0, 80);
       list.innerHTML = shown.length
-        ? shown.map((c, i) => `<button type="button" class="ct-row" role="listitem" data-ct="${i}"><b>${esc(c.name)}</b><span>${esc(c.phone)}</span></button>`).join('')
+        ? shown.map((c, i) => `<button type="button" class="ct-row known-row" role="listitem" data-ct="${i}">${avatarHtml({ name: c.name }, 'avatar-sm')}<span><b>${esc(c.name)}</b><small>${esc(c.phone)}</small></span></button>`).join('')
         : `<p class="muted ct-empty">${all.length ? 'Ningún contacto con ese nombre' : 'Tu agenda no tiene contactos con número'}</p>`;
     };
     const done = (c) => {
@@ -2481,6 +2531,7 @@ async function pickContact() {
 }
 
 // Perfil de un cliente: cuándo vino, qué se hizo, cuánto gastó, con quién, y una nota para recordarlo.
+const monthYear = (d) => new Intl.DateTimeFormat('es', { month: 'long', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${d}T12:00:00Z`));
 const dayWithYear = (d) =>
   new Intl.DateTimeFormat('es', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(new Date(`${d}T12:00:00Z`));
 
@@ -2531,65 +2582,93 @@ async function openClientProfile(key) {
     return;
   }
   const sum = clientSummary(p.appointments);
+  const first = p.name.split(' ')[0];
   const fact = (v, l) => `<div class="stat"><b>${esc(v)}</b><span>${esc(l)}</span></div>`;
-  const hello = `¡Hola, ${p.name.split(' ')[0]}! Te escribimos de ${b.name}.`;
-  card.innerHTML = `
-    <div class="cp-head">
-      <div>
-        <h3 style="margin:0">${esc(p.name)}</h3>
-        <div class="muted small">${p.phone ? esc(prettyPhone(p.phone, b)) : 'sin celular'}${sum.first ? ` · cliente desde ${esc(dayWithYear(sum.first))}` : ''}</div>
-      </div>
-      <button type="button" class="btn btn-ghost btn-sm" data-close aria-label="Cerrar">Cerrar</button>
-    </div>
-    <div class="stats stats4 cp-stats">
-      ${fact(String(sum.visits), sum.visits === 1 ? 'visita' : 'visitas')}
-      ${fact(money(sum.spent, b), 'gastado en total')}
-      ${fact(sum.last ? agoText(daysBetweenISO(sum.last, p.today)) : '—', 'última visita')}
-      ${fact(sum.everyDays ? `cada ${sum.everyDays} días` : '—', 'suele volver')}
-    </div>
-    ${[
-      sum.favorite ? `Casi siempre se hace <b>${esc(sum.favorite)}</b>.` : '',
-      sum.next ? `Tiene cita el <b>${esc(longDate(sum.next))}</b>.` : '',
-      sum.noShows ? `Faltó ${sum.noShows} ${sum.noShows === 1 ? 'vez' : 'veces'} sin avisar.` : '',
-    ].filter(Boolean).map((t) => `<p class="small cp-line">${t}</p>`).join('')}
-    <form class="cp-note" novalidate>
-      <label for="cp-note">Notas sobre ${esc(p.name.split(' ')[0])} <span class="muted">(solo las ves tú)</span></label>
-      <textarea id="cp-note" name="note" maxlength="1000" rows="3" placeholder="Ej.: degradado bajo, máquina 1 a los lados, le gusta conversar de béisbol">${esc(p.note)}</textarea>
-      <div class="actions" style="justify-content:space-between;align-items:center;margin-top:8px">
-        <span class="muted small" id="cp-saved">${p.noteAt ? `Guardada ${esc(since(p.noteAt))}` : ''}</span>
-        <button type="submit" class="btn btn-sm">Guardar nota</button>
-      </div>
-    </form>
-    <h4 class="cp-title">Historial</h4>
-    <div class="cp-history">
-      ${p.appointments
-        .map(
-          (a) => `
-        <div class="cp-visit">
+  const hello = `¡Hola, ${first}! Te escribimos de ${b.name}.`;
+  const nextAppt = p.appointments.filter((a) => a.status === 'confirmada' && !a.isVisit).sort((x, y) => (x.date + x.start).localeCompare(y.date + y.start))[0];
+  const SHOWN = 5;
+  const visitRow = (a) => `
+        <li class="cp-visit is-${a.isVisit ? 'completada' : a.status}">
           <div class="cp-when"><b>${esc(dayWithYear(a.date))}</b><span class="muted small">${esc(fmtTime(hhmm(a.start), b))}</span></div>
           <div class="cp-what">
             <div>${esc(a.service)} · ${esc(money(a.price, b))}${a.staffName ? ` <span class="muted">· con ${esc(a.staffName)}</span>` : ''}</div>
             ${a.note ? `<div class="muted small">«${esc(a.note)}»</div>` : ''}
           </div>
           <span class="badge badge-${a.isVisit ? 'completada' : a.status}">${a.isVisit ? 'Vino' : esc(STATUS_LABEL[a.status] ?? a.status)}</span>
-        </div>`,
-        )
-        .join('')}
+        </li>`;
+  const facts = [
+    sum.favorite ? `Casi siempre se hace <b>${esc(sum.favorite)}</b>` : '',
+    nextAppt ? `Próxima cita: <b>${esc(longDate(nextAppt.date))}, ${esc(fmtTime(hhmm(nextAppt.start), b))}</b>` : '',
+    sum.noShows ? `Faltó <b>${sum.noShows} ${sum.noShows === 1 ? 'vez' : 'veces'}</b> sin avisar` : '',
+  ].filter(Boolean);
+  card.innerHTML = `
+    <div class="cp-head">
+      ${avatarHtml({ name: p.name }, 'avatar-sm cp-avatar')}
+      <div class="cp-id">
+        <h3>${esc(p.name)}</h3>
+        <div class="muted small">${p.phone ? esc(prettyPhone(p.phone, b)) : 'sin celular'}${sum.first ? ` · cliente desde ${esc(monthYear(sum.first))}` : ''}</div>
+      </div>
+      <button type="button" class="cp-close" data-close aria-label="Cerrar">✕</button>
     </div>
-    ${p.phone ? `<div class="actions" style="justify-content:flex-end;margin-top:16px"><a class="btn btn-wa" target="_blank" rel="noopener" href="${esc(waLink(p.phone, hello))}">WhatsApp</a></div>` : ''}`;
+    <div class="cp-actions">
+      <button type="button" class="btn btn-sm" data-cp-book>Agendar cita</button>
+      ${p.phone ? `<a class="btn btn-wa btn-sm" target="_blank" rel="noopener" href="${esc(waLink(p.phone, hello))}">WhatsApp</a>
+      <a class="btn btn-ghost btn-sm" href="tel:+${esc(p.phone)}">Llamar</a>` : ''}
+    </div>
+    <div class="stats stats4 cp-stats">
+      ${fact(String(sum.visits), sum.visits === 1 ? 'visita' : 'visitas')}
+      ${fact(money(sum.spent, b), 'gastado en total')}
+      ${fact(sum.last ? agoText(daysBetweenISO(sum.last, p.today)) : '—', 'última visita')}
+      ${fact(sum.everyDays ? `${sum.everyDays} días` : '—', 'suele volver cada')}
+    </div>
+    ${facts.length ? `<ul class="cp-facts">${facts.map((t) => `<li>${t}</li>`).join('')}</ul>` : ''}
+    <form class="cp-note" novalidate>
+      <label for="cp-note">Notas sobre ${esc(first)} <span class="muted">(solo las ves tú)</span></label>
+      <textarea id="cp-note" name="note" maxlength="1000" rows="2" placeholder="Ej.: degradado bajo, máquina 1 a los lados, le gusta conversar de béisbol">${esc(p.note)}</textarea>
+      <div class="cp-note-bar">
+        <span class="muted small" id="cp-saved">${p.noteAt ? `Guardada ${esc(since(p.noteAt))}` : ''}</span>
+        <button type="submit" class="btn btn-sm" disabled>Guardar nota</button>
+      </div>
+    </form>
+    <h4 class="cp-title">Historial <span class="muted">(${p.appointments.length})</span></h4>
+    <ol class="cp-history">${p.appointments.slice(0, SHOWN).map(visitRow).join('')}</ol>
+    ${p.appointments.length > SHOWN ? `<button type="button" class="link-btn cp-more" data-cp-more>Ver las ${p.appointments.length} citas</button>` : ''}`;
 
+  card.querySelector('[data-cp-more]')?.addEventListener('click', (e) => {
+    card.querySelector('.cp-history').innerHTML = p.appointments.map(visitRow).join('');
+    e.currentTarget.remove();
+  });
+  card.querySelector('[data-cp-book]').addEventListener('click', async () => {
+    if (!state.activeServices) state.activeServices = (await myServices()).services.filter((s) => s.active);
+    const fav = state.activeServices.find((s) => s.name === (sum.favorite ?? p.appointments.find((a) => a.isVisit)?.service));
+    close();
+    openAddAppointment({ name: p.name, phone: p.phone ? prettyPhone(p.phone, b) : '', serviceId: fav?.id });
+  });
   const form = card.querySelector('.cp-note');
+  const save = form.querySelector('[type=submit]');
+  let savedNote = p.note;
+  const grow = () => {
+    form.note.style.height = 'auto';
+    form.note.style.height = `${Math.min(form.note.scrollHeight + 2, 240)}px`;
+  };
+  form.note.addEventListener('input', () => {
+    save.disabled = form.note.value === savedNote;
+    grow();
+  });
+  requestAnimationFrame(grow);
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
     const done = busy(form.querySelector('[type=submit]'));
     try {
       await api('/api/my/clients/note', { method: 'PUT', body: { key: p.key, note: form.note.value } });
+      savedNote = form.note.value;
       card.querySelector('#cp-saved').textContent = 'Guardada ahora';
       toast('Nota guardada');
     } catch (err) {
       toast(err.message, 'err');
     } finally {
       done();
+      save.disabled = form.note.value === savedNote;
     }
   });
 }

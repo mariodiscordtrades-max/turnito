@@ -41,6 +41,19 @@ const cases = [
   ['Laura viene el viernes por la mañana a las cuatro', { date: '2026-12-04', times: ['04:00'] }],
   ['Óscar mañana a las cuatro 0412 123 4567', { times: ['04:00', '16:00'], phone: '04121234567' }],
   ['Luisa el 15/13 a las 3', { date: null }],
+  // Como se habla en Venezuela
+  ['pa mañana a las 4 corte pa José', { name: 'José', date: '2026-11-30', times: ['04:00', '16:00'] }],
+  ["Apúntame a Rosa pa'l viernes a las 3 de la tarde tinte", { name: 'Rosa', serviceId: 8, times: ['15:00'] }],
+  ['Apúntame a Rosa pal viernes a las 3 de la tarde tinte', { name: 'Rosa', serviceId: 8, date: '2026-12-04', times: ['15:00'] }],
+  ['José esta tarde a las 5 corte', { name: 'José', date: '2026-11-29', times: ['17:00'] }],
+  ['Carlos esta noche a las 8 corte y barba', { serviceId: 2, date: '2026-11-29', times: ['20:00'] }],
+  ['Ender corte mañana en la tardecita a las 4', { name: 'Ender', date: '2026-11-30', times: ['16:00'] }],
+  ['a eso de las 3 de la tarde viene Luis para corte', { name: 'Luis', times: ['15:00'] }],
+  ['anótame a Daniela para el próximo sábado a las 11 de la mañana manicure', { name: 'Daniela', serviceId: 4, date: '2026-12-05', times: ['11:00'] }],
+  ['mañana en la mañana a las 9 Jhonny corte', { name: 'Jhonny', date: '2026-11-30', times: ['09:00'] }],
+  ['María corte mañana a las cuatro su número es cero cuatro catorce uno dos tres cuatro cinco seis siete', { name: 'María', phone: '04141234567' }],
+  ['María corte mañana su número es cero cuatro catorce ciento veintitrés cuarenta y cinco sesenta y siete', { phone: '04141234567' }],
+  ['Pedro corte el 15 a las 4 30', { phone: '', times: ['04:30', '16:30'] }],
 ];
 
 let fails = 0;
