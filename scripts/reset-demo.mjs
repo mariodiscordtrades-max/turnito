@@ -9,7 +9,7 @@ const line = fs.readFileSync(process.argv[2], 'utf8').split(/\r?\n/).find((l) =>
 if (!line) throw new Error('No hay DATABASE_URL en el archivo');
 const url = line.slice('DATABASE_URL='.length).replace(/^"|"$/g, '').replace(/sslmode=require\b/, 'sslmode=verify-full');
 
-const DEMO_EMAIL = "(email = 'demo@turnito.app' OR email LIKE 'negocio%@demo.turnito.app')";
+const DEMO_EMAIL = "(email IN ('demo@turnito.app', 'demo@veni.app') OR email LIKE 'negocio%@demo.turnito.app' OR email LIKE 'negocio%@demo.veni.app')";
 const client = new pg.Client({ connectionString: url });
 await client.connect();
 try {

@@ -69,7 +69,7 @@ function card(b, i) {
     <a class="biz-card reveal" style="--i:${i % 3}" href="/negocio?s=${encodeURIComponent(b.slug)}">
       ${coverHtml(b, 'biz-cover', avatarHtml(b))}
       <div class="biz-body">
-        <h3>${esc(b.name)}</h3>
+        <h3>${esc(b.name)}${b.elite ? ' <span class="elite-badge">Élite</span>' : ''}</h3>
         ${ratingHtml(b.rating)}
         <div class="biz-meta">${esc(b.categoryLabel)} · ${esc(b.city)}, ${esc(b.countryName)}</div>
         ${b.km != null ? `<div class="biz-km">📍 a ${b.km < 1 ? `${Math.max(100, Math.round(b.km * 10) * 100)} m` : `${b.km.toLocaleString('es', { maximumFractionDigits: 1 })} km`}</div>` : ''}

@@ -13,11 +13,12 @@ export function openLightbox(photos, start = 0) {
   el.innerHTML = `
     <button type="button" class="lb-close" aria-label="Cerrar">✕</button>
     <button type="button" class="lb-nav lb-prev" aria-label="Foto anterior">‹</button>
-    <figure class="lb-figure"><img class="lb-img" alt=""><figcaption class="lb-caption"></figcaption></figure>
+    <figure class="lb-figure"><img class="lb-img" alt=""><video class="lb-video" controls playsinline hidden></video><figcaption class="lb-caption"></figcaption></figure>
     <button type="button" class="lb-nav lb-next" aria-label="Foto siguiente">›</button>
     <div class="lb-count" aria-live="polite"></div>`;
 
   const img = el.querySelector('.lb-img');
+  const video = el.querySelector('.lb-video');
   const caption = el.querySelector('.lb-caption');
   const count = el.querySelector('.lb-count');
   const single = photos.length === 1;
@@ -26,14 +27,28 @@ export function openLightbox(photos, start = 0) {
 
   function show() {
     const p = photos[i];
-    img.classList.remove('in');
-    img.onload = () => img.classList.add('in');
-    img.src = p.url;
-    img.alt = p.caption || 'Trabajo realizado';
+    const isVideo = p.kind === 'video';
+    video.pause();
+    img.hidden = isVideo;
+    video.hidden = !isVideo;
+    if (isVideo) {
+      img.removeAttribute('src');
+      video.src = p.url;
+      video.play().catch(() => {}); // si el navegador no deja reproducir solo, queda con sus controles
+    } else {
+      video.removeAttribute('src');
+      img.classList.remove('in');
+      img.onload = () => img.classList.add('in');
+      img.src = p.url;
+      img.alt = p.caption || 'Trabajo realizado';
+    }
     caption.textContent = p.caption || '';
     count.textContent = `${i + 1} / ${photos.length}`;
-    // Precarga la anterior y la siguiente para que pasar de foto sea instantáneo.
-    for (const d of [-1, 1]) new Image().src = photos[(i + d + photos.length) % photos.length].url;
+    // Precarga las fotos de al lado para que pasar sea instantáneo (los videos no: pesan mucho).
+    for (const d of [-1, 1]) {
+      const near = photos[(i + d + photos.length) % photos.length];
+      if (near.kind !== 'video') new Image().src = near.url;
+    }
   }
   const go = (d) => {
     i = (i + d + photos.length) % photos.length;
@@ -41,6 +56,7 @@ export function openLightbox(photos, start = 0) {
   };
 
   function close() {
+    video.pause();
     document.removeEventListener('keydown', onKey);
     el.classList.add('closing');
     document.body.style.overflow = '';

@@ -21,7 +21,7 @@ npm install
 npm start
 ```
 
-Abre http://localhost:3000. La primera vez se crean negocios de ejemplo. La contraseña del negocio demo (`demo@turnito.app`) se inventa al azar y se muestra en la consola; para fijarla, define `DEMO_PASSWORD` antes de la primera vez.
+Abre http://localhost:3000. La primera vez se crean negocios de ejemplo. La contraseña del negocio demo (`demo@veni.app`; en bases creadas antes, `demo@turnito.app`) se inventa al azar y se muestra en la consola; para fijarla, define `DEMO_PASSWORD` antes de la primera vez.
 
 En local la base de datos es **PGlite** (Postgres embebido, en `data/pglite`), sin contraseñas ni servicios externos. Para empezar de cero, borra la carpeta `data/`.
 

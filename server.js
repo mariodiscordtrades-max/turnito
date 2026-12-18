@@ -8,7 +8,11 @@ import {
 } from './lib/db.js';
 import { toMin, fromMin, isHHMM, isDate, weekday, addDays, daysBetween, nowParts } from './lib/time.js';
 import { sendEmail, resetEmail, emailEnabled, isProduction } from './lib/mail.js';
-import { saveImage, deleteImage, sniffImage, storageEnabled, uploadsDir } from './lib/storage.js';
+import {
+  saveImage, deleteImage, sniffImage, storageEnabled, uploadsDir,
+  VIDEO_TYPES, MAX_VIDEO_BYTES, videoDirect, videoUploadToken, storedFileInfo, saveLocalVideo,
+} from './lib/storage.js';
+import { PLANS, PERIODS, planState, limitsOf, extendUntil } from './lib/plans.js';
 import { getRates, RATE_MODES } from './lib/rates.js';
 import { freeTimes, whoCanTake, pickStaff, dayClosed, blocksOn, parseServiceIds } from './lib/avail.js';
 import { pushEnabled, pushPublicKey, cleanSubscription, notifyBusiness, notifyClient, nativePushEnabled, cleanFcmToken, FCM_PREFIX } from './lib/push.js';
@@ -48,7 +52,8 @@ app.set('trust proxy', 1); // en Vercel la petición llega a través de su proxy
 export const SECURITY_HEADERS = {
   'Content-Security-Policy':
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; " +
-    "img-src 'self' data: blob: https://*.public.blob.vercel-storage.com; connect-src 'self'; " +
+    "img-src 'self' data: blob: https://*.public.blob.vercel-storage.com; media-src 'self' blob: https://*.public.blob.vercel-storage.com; " +
+    "connect-src 'self' https://vercel.com; " +
     "font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'",
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
@@ -156,7 +161,7 @@ function businessJsonLd(b, services, hours, meta) {
 app.get('/sitemap.xml', async (req, res) => {
   const { query } = await db();
   const rows = await query('SELECT slug FROM businesses ORDER BY id');
-  const urls = [`${APP_URL}/`, ...rows.map((r) => `${APP_URL}/negocio?s=${encodeURIComponent(r.slug)}`)];
+  const urls = [`${APP_URL}/`, `${APP_URL}/entrar`, ...rows.map((r) => `${APP_URL}/negocio?s=${encodeURIComponent(r.slug)}`)];
   const xmlEsc = (s) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;');
   res.set('Cache-Control', 'public, max-age=0, s-maxage=3600, stale-while-revalidate=86400');
   res.type('application/xml').send(
@@ -166,7 +171,7 @@ app.get('/sitemap.xml', async (req, res) => {
 app.get('/robots.txt', (req, res) => {
   res.set('Cache-Control', 'public, max-age=0, s-maxage=86400');
   res.type('text/plain').send(
-    ['User-agent: *', 'Allow: /', 'Disallow: /api/', 'Disallow: /panel', 'Disallow: /reserva', 'Disallow: /mis-citas', 'Disallow: /restablecer', 'Disallow: /mudanza', '', `Sitemap: ${APP_URL}/sitemap.xml`, ''].join('\n'),
+    ['User-agent: *', 'Allow: /', 'Disallow: /api/', 'Disallow: /panel', 'Disallow: /reserva', 'Disallow: /mis-citas', 'Disallow: /restablecer', 'Disallow: /mudanza', 'Disallow: /admin', '', `Sitemap: ${APP_URL}/sitemap.xml`, ''].join('\n'),
   );
 });
 
@@ -202,7 +207,10 @@ app.use('/uploads', express.static(uploadsDir, { maxAge: '365d', immutable: true
 // (un formulario de otro sitio no puede enviar JSON sin permiso CORS).
 app.use('/api', (req, res, next) => {
   // Las fotos llegan como imagen; un formulario de otro sitio tampoco puede enviar ese tipo sin permiso CORS.
-  const isUpload = req.method === 'POST' && (req.path === '/my/images' || /^\/appointments\/[^/]+\/review\/photo$/.test(req.path)) && req.is(['image/webp', 'image/jpeg', 'image/png']);
+  const isUpload =
+    req.method === 'POST' &&
+    (((req.path === '/my/images' || /^\/appointments\/[^/]+\/review\/photo$/.test(req.path)) && req.is(['image/webp', 'image/jpeg', 'image/png'])) ||
+      (req.path === '/my/videos/local' && req.is(Object.keys(VIDEO_TYPES))));
   if (req.method !== 'GET' && !req.is('application/json') && !isUpload) {
     return res.status(415).json({ error: 'Formato no soportado' });
   }
@@ -474,6 +482,14 @@ async function requireBusiness(req, res, next) {
   if (!req.user) return res.status(401).json({ error: 'Inicia sesión para continuar' });
   req.biz = await one(req.q, 'SELECT * FROM businesses WHERE owner_id = $1', [req.user.id]);
   if (!req.biz) return res.status(404).json({ error: 'Primero crea la página de tu negocio' });
+  req.limits = limitsOf(req.biz);
+  next();
+}
+
+const PRO_ONLY = 'Esto viene con el plan Pro. Puedes cambiarte desde la pestaña Mi plan.';
+/** Para lo que trae el plan Pro (o Élite): avisos, seña, estadísticas, fichas de clientes, responder reseñas. */
+function needPro(req, res, next) {
+  if (!req.limits.pro) return res.status(403).json({ error: PRO_ONLY, upgrade: true });
   next();
 }
 
@@ -509,6 +525,8 @@ function publicBusiness(b) {
     rating: b.rating_count ? { avg: Math.round((b.rating_sum / b.rating_count) * 10) / 10, count: b.rating_count } : null,
     deposit: depositPublic(b),
     location: b.lat != null && b.lng != null ? { lat: b.lat, lng: b.lng } : null,
+    elite: limitsOf(b).elite,
+    accepting: limitsOf(b).bookings,
   };
 }
 
@@ -563,7 +581,7 @@ function rateFields(b, c) {
   };
 }
 
-const publicPhoto = (g) => ({ id: g.id, url: g.url, width: g.width, height: g.height, caption: g.caption });
+const publicPhoto = (g) => ({ id: g.id, kind: g.kind || 'photo', url: g.url, width: g.width, height: g.height, caption: g.caption, duration: g.duration ?? null });
 
 const publicService = (s) => ({ id: s.id, name: s.name, description: s.description ?? '', duration: s.duration_min, price: s.price, active: !!s.active });
 
@@ -782,11 +800,12 @@ app.get('/api/businesses', async (req, res) => {
        AND ($1 = '' OR b.search_doc LIKE $2)
        AND ($3 = '' OR b.city_norm LIKE $4)
        AND ($5 = '' OR b.category = $5)
-     ORDER BY CASE WHEN $6 THEN (CASE WHEN b.lat IS NULL THEN 1 ELSE 0 END) END,
+     ORDER BY CASE WHEN NOT $6 AND b.plan = 'elite' AND (b.plan_until IS NULL OR b.plan_until > $10) THEN 0 ELSE 1 END,
+       CASE WHEN $6 THEN (CASE WHEN b.lat IS NULL THEN 1 ELSE 0 END) END,
        CASE WHEN $6 THEN 111.32 * SQRT(POWER(b.lat - $7, 2) + POWER((b.lng - $8) * $9, 2)) END,
        b.created_at DESC
      LIMIT 60`,
-    [q, like(q), city, like(city), category, near, nlat, nlng, kx],
+    [q, like(q), city, like(city), category, near, nlat, nlng, kx, Date.now()],
   );
 
   publicCache(res, 60, 600);
@@ -856,6 +875,7 @@ app.post('/api/businesses/:slug/appointments', async (req, res) => {
     // Bloquea el negocio y relee negocio y servicio ya bloqueados: dos reservas simultáneas
     // se atienden una detrás de otra y ven la capacidad y los servicios vigentes.
     const b = await lockBiz(q, found.id);
+    if (!limitsOf(b).bookings) fail(403, 'Este negocio no está recibiendo reservas por Vení en este momento. Escríbele por WhatsApp.');
     const svc = await getActiveService(q, b.id, req.body.serviceId);
 
     const now = nowParts(COUNTRIES[b.country].tz);
@@ -1091,7 +1111,7 @@ app.get('/api/my/reviews', requireBusiness, async (req, res) => {
   });
 });
 
-app.put('/api/my/reviews/:id/reply', requireBusiness, async (req, res) => {
+app.put('/api/my/reviews/:id/reply', requireBusiness, needPro, async (req, res) => {
   const reply = text(req.body.reply, { field: 'La respuesta', max: 500 });
   const [r] = await req.q(
     'UPDATE reviews SET reply = $3, reply_at = $4 WHERE id = $1 AND business_id = $2 RETURNING id',
@@ -1151,15 +1171,33 @@ function pagoMovilOf(b) {
   if (!d.bank) return null;
   return { bank: d.bank, bankName: BANKS[d.bank] ?? '', phone: d.phone, doc: d.doc, holder: d.holder || '' };
 }
+/** El plan del negocio como lo ve su dueño. */
+function ownerPlan(b) {
+  const st = planState(b);
+  const lim = limitsOf(b);
+  return {
+    key: st.plan.key,
+    name: st.plan.name,
+    trial: st.trial,
+    forever: st.forever,
+    until: st.until,
+    daysLeft: st.daysLeft,
+    grace: st.grace,
+    expired: st.expired,
+    limits: { pro: lim.pro, elite: lim.elite, staff: lim.staff, photos: lim.photos, videos: lim.videos, bookings: lim.bookings },
+  };
+}
+
 /** Lo que ve el dueño en su panel: lo público más su configuración de la seña. */
 function ownerBusiness(b) {
   const d = depositOf(b);
-  return { ...publicBusiness(b), depositConfig: { on: d.on === true, type: d.type || 'fijo', amount: d.amount ?? '', bank: d.bank || '', phone: d.phone || '', doc: d.doc || '', holder: d.holder || '' }, banks: BANKS };
+  return { ...publicBusiness(b), plan: ownerPlan(b), depositConfig: { on: d.on === true, type: d.type || 'fijo', amount: d.amount ?? '', bank: d.bank || '', phone: d.phone || '', doc: d.doc || '', holder: d.holder || '' }, banks: BANKS };
 }
 
 app.put('/api/my/deposit', requireBusiness, async (req, res) => {
   if (!COUNTRIES[req.biz.country].bolivares) fail(400, 'La seña por Pago Móvil es para negocios en Venezuela');
   const on = req.body.on === true;
+  if (on && !req.limits.pro) fail(403, PRO_ONLY);
   const type = req.body.type === 'pct' ? 'pct' : 'fijo';
   const amount = Number(String(req.body.amount ?? '').replace(',', '.'));
   const d = { on, type, amount: Number.isFinite(amount) ? Math.round(amount * 100) / 100 : 0 };
@@ -1553,6 +1591,18 @@ app.post('/api/my/business', requireUser, async (req, res) => {
 const MAX_GALLERY = 30;
 const IMAGE_KINDS = ['avatar', 'banner', 'gallery'];
 
+/** ¿Cabe otra foto (o video) en la galería con el plan del negocio? */
+async function checkGalleryRoom(q, biz, kind) {
+  const lim = limitsOf(biz);
+  const max = kind === 'video' ? lim.videos : lim.photos;
+  const { n } = await one(q, 'SELECT COUNT(*)::int AS n FROM gallery WHERE business_id = $1 AND kind = $2', [biz.id, kind]);
+  if (n < max) return;
+  if (kind === 'video') {
+    fail(403, max === 0 ? 'Los videos vienen con el plan Pro. Puedes cambiarte desde la pestaña Mi plan.' : `Tu plan permite hasta ${max} videos. Borra alguno para subir otro.`);
+  }
+  fail(lim.photos < PLANS.elite.photos ? 403 : 400, `Tu plan permite hasta ${max} fotos en la galería. Borra alguna para subir otra${lim.elite ? '' : ' o pásate a un plan mayor'}.`);
+}
+
 // Sube una foto: ?kind=avatar|banner|gallery&w=ancho&h=alto, con la imagen como cuerpo de la petición.
 // El navegador ya la manda comprimida (WebP); aquí comprobamos que de verdad es una imagen.
 app.post(
@@ -1568,10 +1618,7 @@ app.post(
     const width = int(req.query.w, { field: 'El ancho de la foto', min: 1, max: 10000 });
     const height = int(req.query.h, { field: 'El alto de la foto', min: 1, max: 10000 });
     await limit(req, 'upload', req.biz.id, ...LIMITS.uploads, 'Has subido muchas fotos seguidas. Espera un rato y sigue.');
-    if (kind === 'gallery') {
-      const { n } = await one(req.q, 'SELECT COUNT(*)::int AS n FROM gallery WHERE business_id = $1', [req.biz.id]);
-      if (n >= MAX_GALLERY) fail(400, `La galería admite hasta ${MAX_GALLERY} fotos. Borra alguna para subir otra.`);
-    }
+    if (kind === 'gallery') await checkGalleryRoom(req.q, req.biz, 'photo');
 
     const url = await saveImage(`b${req.biz.id}/${kind}`, req.body, type);
     let old = null;
@@ -1581,8 +1628,8 @@ app.post(
         const biz = await lockBiz(q, req.biz.id);
         if (kind === 'gallery') {
           // Se vuelve a contar con el negocio bloqueado: dos subidas a la vez no pasan del máximo.
-          const { n, last } = await one(q, 'SELECT COUNT(*)::int AS n, COALESCE(MAX(position), 0) AS last FROM gallery WHERE business_id = $1', [biz.id]);
-          if (n >= MAX_GALLERY) fail(400, `La galería admite hasta ${MAX_GALLERY} fotos. Borra alguna para subir otra.`);
+          await checkGalleryRoom(q, biz, 'photo');
+          const { last } = await one(q, 'SELECT COALESCE(MAX(position), 0) AS last FROM gallery WHERE business_id = $1', [biz.id]);
           photo = await one(
             q,
             'INSERT INTO gallery (business_id, url, width, height, position, created_at) VALUES ($1, $2, $3, $4, $5, $6) RETURNING *',
@@ -1646,7 +1693,7 @@ app.put('/api/my/gallery/order', requireBusiness, async (req, res) => {
 app.delete('/api/my/gallery/:id', requireBusiness, async (req, res) => {
   const row = await one(req.q, 'DELETE FROM gallery WHERE id = $1 AND business_id = $2 RETURNING url', [toId(req.params.id), req.biz.id]);
   if (!row) fail(404, 'Foto no encontrada');
-  await deleteImage(row.url);
+  await deleteImage(row.url); // también borra videos: deleteImage borra cualquier archivo guardado
   res.json({ ok: true });
 });
 
@@ -1822,7 +1869,7 @@ app.get('/api/my/clients', requireBusiness, async (req, res) => {
 });
 
 // Perfil de un cliente: todas sus citas (lo que se hizo, cuándo, cuánto y con quién) y la nota del negocio.
-app.get('/api/my/clients/profile', requireBusiness, async (req, res) => {
+app.get('/api/my/clients/profile', requireBusiness, needPro, async (req, res) => {
   const key = clientKey(req.query.key);
   const now = nowParts(COUNTRIES[req.biz.country].tz);
   const [rows, note] = await Promise.all([
@@ -1859,7 +1906,7 @@ app.get('/api/my/clients/profile', requireBusiness, async (req, res) => {
   });
 });
 
-app.put('/api/my/clients/note', requireBusiness, async (req, res) => {
+app.put('/api/my/clients/note', requireBusiness, needPro, async (req, res) => {
   const key = clientKey(req.body.key);
   const note = text(req.body.note, { field: 'La nota', max: 1000 });
   const known = await one(
@@ -1877,7 +1924,7 @@ app.put('/api/my/clients/note', requireBusiness, async (req, res) => {
 });
 
 // Resumen de un mes (YYYY-MM): ingresos, citas, servicios, días, equipo y clientes; con el mes anterior para comparar.
-app.get('/api/my/stats', requireBusiness, async (req, res) => {
+app.get('/api/my/stats', requireBusiness, needPro, async (req, res) => {
   const now = nowParts(COUNTRIES[req.biz.country].tz);
   const month = /^\d{4}-(0[1-9]|1[0-2])$/.test(String(req.query.month)) ? String(req.query.month) : now.date.slice(0, 7);
   const [y, m] = month.split('-').map(Number);
@@ -2152,7 +2199,12 @@ app.post('/api/my/staff', requireBusiness, async (req, res) => {
     await lockBiz(q, req.biz.id);
     const s = await staffInput(q, req.biz.id, req.body);
     const { n } = await one(q, 'SELECT COUNT(*)::int AS n FROM staff WHERE business_id = $1 AND deleted = 0', [req.biz.id]);
-    if (n >= MAX_STAFF) fail(400, `Puedes tener hasta ${MAX_STAFF} profesionales`);
+    const max = Math.min(MAX_STAFF, req.limits.staff);
+    if (n >= max) {
+      fail(req.limits.staff < MAX_STAFF ? 403 : 400, max === 1
+        ? 'El plan Básico es para un solo profesional. Con el plan Pro puedes tener hasta 5.'
+        : `Tu plan permite hasta ${max} profesionales.${req.limits.elite ? '' : ' Con el plan Élite no hay límite.'}`);
+    }
     return one(
       q,
       'INSERT INTO staff (business_id, name, service_ids, active, position) VALUES ($1, $2, $3, $4, $5) RETURNING *',
@@ -2269,7 +2321,7 @@ app.delete('/api/my/blocks/:id', requireBusiness, async (req, res) => {
 
 const MAX_DEVICES = 10;
 
-app.post('/api/my/push', requireBusiness, async (req, res) => {
+app.post('/api/my/push', requireBusiness, needPro, async (req, res) => {
   let sub;
   if (req.body.fcmToken !== undefined) {
     // App de Android: token de Firebase en vez de suscripción web.
@@ -2342,6 +2394,200 @@ app.get('/api/my/appointments/new', requireBusiness, async (req, res) => {
       id: a.id, date: a.date, start: fromMin(a.start_min), clientName: a.client_name, serviceName: a.service_name, staffName: a.staff_name,
     })),
   });
+});
+
+// ---------- Videos de la galería ----------
+
+const MAX_VIDEO_SECONDS = 60;
+
+// 1) El panel pide permiso para subir: comprobamos el plan y damos un nombre de archivo único.
+app.post('/api/my/videos/start', requireBusiness, async (req, res) => {
+  if (!storageEnabled) fail(503, 'Las fotos y videos todavía no están activados en este sitio.');
+  const type = String(req.body.type ?? '');
+  if (!Object.hasOwn(VIDEO_TYPES, type)) fail(400, 'Ese archivo no es un video MP4, MOV o WebM.');
+  const size = Number(req.body.size);
+  if (!(size > 0)) fail(400, 'El video está vacío');
+  if (size > MAX_VIDEO_BYTES) fail(400, `El video pesa ${Math.round(size / 1048576)} MB y el máximo es ${MAX_VIDEO_BYTES / 1048576} MB. Grábalo más corto o en menor calidad.`);
+  const duration = Number(req.body.duration);
+  if (Number.isFinite(duration) && duration > MAX_VIDEO_SECONDS + 1) fail(400, `El video dura más de ${MAX_VIDEO_SECONDS} segundos. Recórtalo y vuelve a subirlo.`);
+  await checkGalleryRoom(req.q, req.biz, 'video');
+  await limit(req, 'upload', req.biz.id, ...LIMITS.uploads, 'Has subido muchos archivos seguidos. Espera un rato y sigue.');
+  const pathname = `b${req.biz.id}/video/${crypto.randomBytes(12).toString('base64url')}.${VIDEO_TYPES[type]}`;
+  if (!videoDirect) return res.json({ mode: 'local', pathname });
+  res.json({ mode: 'blob', pathname, ...(await videoUploadToken(pathname, type)) });
+});
+
+// 1b) Solo en el servidor local: el video llega aquí (en Vercel va directo a Blob).
+app.post(
+  '/api/my/videos/local',
+  requireBusiness,
+  express.raw({ type: Object.keys(VIDEO_TYPES), limit: MAX_VIDEO_BYTES }),
+  async (req, res) => {
+    if (videoDirect || process.env.VERCEL) fail(400, 'Los videos se suben directo al almacenamiento');
+    const pathname = String(req.query.pathname ?? '');
+    if (!new RegExp(`^b${req.biz.id}/video/[\\w-]{16}\\.(mp4|mov|webm)$`).test(pathname)) fail(400, 'Nombre de archivo no válido');
+    res.status(201).json({ url: saveLocalVideo(pathname, req.body) });
+  },
+);
+
+// 2) Ya subido: comprobamos que el archivo existe, es nuestro y es un video, y lo agregamos a la galería.
+app.post('/api/my/videos', requireBusiness, async (req, res) => {
+  const url = String(req.body.url ?? '');
+  const info = await storedFileInfo(url);
+  const own = new RegExp(`^b${req.biz.id}/video/[\\w-]{16}\\.(mp4|mov|webm)$`);
+  if (!info || !own.test(info.pathname.replace(/^\//, '')) || !Object.hasOwn(VIDEO_TYPES, info.contentType) || info.size > MAX_VIDEO_BYTES) {
+    fail(400, 'No encontramos el video subido. Inténtalo de nuevo.');
+  }
+  const width = int(req.body.w, { field: 'El ancho del video', min: 1, max: 10000 });
+  const height = int(req.body.h, { field: 'El alto del video', min: 1, max: 10000 });
+  const duration = Math.min(MAX_VIDEO_SECONDS + 1, Math.max(0, Number(req.body.duration) || 0));
+  let video;
+  try {
+    video = await req.tx(async (q) => {
+      const biz = await lockBiz(q, req.biz.id);
+      if (await one(q, 'SELECT 1 FROM gallery WHERE business_id = $1 AND url = $2', [biz.id, url])) fail(409, 'Ese video ya está en tu galería');
+      await checkGalleryRoom(q, biz, 'video');
+      const { last } = await one(q, 'SELECT COALESCE(MAX(position), 0) AS last FROM gallery WHERE business_id = $1', [biz.id]);
+      return one(
+        q,
+        `INSERT INTO gallery (business_id, url, width, height, position, created_at, kind, duration)
+         VALUES ($1, $2, $3, $4, $5, $6, 'video', $7) RETURNING *`,
+        [biz.id, url, width, height, last + 1, Date.now(), duration],
+      );
+    });
+  } catch (err) {
+    if (err?.status !== 409) await deleteImage(url); // no dejamos archivos huérfanos
+    throw err;
+  }
+  res.status(201).json({ photo: publicPhoto(video) });
+});
+
+// ---------- Plan del negocio ----------
+
+const PAY_METHODS = { pago_movil: 'Pago Móvil', zelle: 'Zelle', binance: 'Binance', otro: 'Otro' };
+
+async function siteSettings(q) {
+  const rows = await q("SELECT key, value FROM app_settings WHERE key IN ('pay_info', 'pay_whatsapp')");
+  const get = (k) => rows.find((r) => r.key === k)?.value ?? '';
+  return { payInfo: get('pay_info'), payWhatsapp: get('pay_whatsapp') };
+}
+const publicPlans = () => Object.values(PLANS).map(({ key, name, month, year, staff, photos, videos }) => ({ key, name, month, year, staff, photos, videos }));
+const publicPayment = (p) => ({ id: p.id, plan: p.plan, planName: PLANS[p.plan]?.name ?? p.plan, period: p.period, amount: p.amount, method: p.method, methodLabel: PAY_METHODS[p.method] ?? p.method, ref: p.ref, status: p.status, createdAt: p.created_at });
+
+app.get('/api/my/plan', requireBusiness, async (req, res) => {
+  const payments = await req.q('SELECT * FROM plan_payments WHERE business_id = $1 ORDER BY created_at DESC LIMIT 10', [req.biz.id]);
+  res.json({ plan: ownerPlan(req.biz), plans: publicPlans(), methods: PAY_METHODS, ...(await siteSettings(req.q)), payments: payments.map(publicPayment) });
+});
+
+// El negocio avisa que pagó; Vení lo revisa a mano y activa el plan.
+app.post('/api/my/plan/payment', requireBusiness, async (req, res) => {
+  const plan = PLANS[String(req.body.plan ?? '')] ?? fail(400, 'Elige un plan');
+  const period = Object.hasOwn(PERIODS, req.body.period) ? req.body.period : fail(400, 'Elige si pagas por mes o por año');
+  const method = Object.hasOwn(PAY_METHODS, req.body.method) ? req.body.method : fail(400, 'Elige cómo pagaste');
+  const ref = text(req.body.ref, { field: 'La referencia del pago', min: 4, max: 60 });
+  await limit(req, 'plan-payment', req.biz.id, 10, 24 * 60 * MIN, 'Ya enviaste varios pagos hoy. Espera a que los revisemos.');
+  const row = await req.tx(async (q) => {
+    await lockBiz(q, req.biz.id);
+    const { n } = await one(q, "SELECT COUNT(*)::int AS n FROM plan_payments WHERE business_id = $1 AND status = 'pendiente'", [req.biz.id]);
+    if (n >= 3) fail(409, 'Ya tienes pagos esperando revisión. Te avisamos apenas los confirmemos.');
+    return one(
+      q,
+      'INSERT INTO plan_payments (business_id, plan, period, amount, method, ref, created_at) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING *',
+      [req.biz.id, plan.key, period, period === 'año' ? plan.year : plan.month, method, ref, Date.now()],
+    );
+  });
+  res.status(201).json({ payment: publicPayment(row) });
+});
+
+// Élite: todas las citas en un archivo que abre Excel.
+app.get('/api/my/export.csv', requireBusiness, async (req, res) => {
+  if (!req.limits.elite) fail(403, 'Exportar a Excel viene con el plan Élite.');
+  const rows = await req.q(
+    `SELECT date, start_min, client_name, client_phone, service_name, staff_name, price, status, source
+     FROM appointments WHERE business_id = $1 ORDER BY date DESC, start_min DESC LIMIT 20000`,
+    [req.biz.id],
+  );
+  // Comillas siempre y sin fórmulas: un nombre que empiece por «=» no se ejecuta al abrirlo en Excel.
+  const cell = (v) => `"${String(v ?? '').replace(/^[=+\-@\t\r]/, "'$&").replace(/"/g, '""')}"`;
+  const lines = [['Fecha', 'Hora', 'Cliente', 'Celular', 'Servicio', 'Profesional', 'Precio', 'Estado', 'Origen']].concat(
+    rows.map((a) => [a.date, fromMin(a.start_min), a.client_name, a.client_phone, a.service_name, a.staff_name, a.price, a.status, a.source]),
+  );
+  res.set('Content-Disposition', `attachment; filename="citas-${req.biz.slug}.csv"`);
+  res.type('text/csv; charset=utf-8').send('﻿' + lines.map((l) => l.map(cell).join(';')).join('\r\n'));
+});
+
+// ---------- Cambiar el correo de la cuenta ----------
+
+app.put('/api/auth/email', requireUser, async (req, res) => {
+  await limit(req, 'password', req.user.id, ...LIMITS.password);
+  const email = text(req.body.email, { field: 'El correo nuevo', min: 5, max: 120 }).toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) fail(400, 'El correo no es válido');
+  const current = String(req.body.password ?? '').slice(0, 200);
+  await req.tx(async (q) => {
+    const u = await one(q, 'SELECT pass, email FROM users WHERE id = $1 FOR UPDATE', [req.user.id]);
+    if (!(await verifyPassword(current, u.pass))) fail(400, 'La contraseña no es correcta');
+    if (email === u.email) fail(400, 'Ese ya es tu correo');
+    if (await one(q, 'SELECT 1 FROM users WHERE email = $1', [email])) fail(409, 'Ya existe una cuenta con ese correo');
+    await q('UPDATE users SET email = $1 WHERE id = $2', [email, req.user.id]);
+  });
+  res.json({ ok: true, email });
+});
+
+// ---------- Administración de Vení (solo los correos de ADMIN_EMAILS) ----------
+
+const ADMIN_EMAILS = String(process.env.ADMIN_EMAILS ?? '').toLowerCase().split(',').map((e) => e.trim()).filter(Boolean);
+async function requireAdmin(req, res, next) {
+  req.user = await currentUser(req);
+  if (!req.user || !ADMIN_EMAILS.includes(req.user.email.toLowerCase())) return res.status(404).json({ error: 'No encontrado' });
+  next();
+}
+
+app.get('/api/admin/overview', requireAdmin, async (req, res) => {
+  const [businesses, payments] = await Promise.all([
+    req.q(`SELECT b.*, u.email AS owner_email FROM businesses b JOIN users u ON u.id = b.owner_id ORDER BY b.created_at DESC LIMIT 500`),
+    req.q(`SELECT p.*, b.name AS business_name, b.slug FROM plan_payments p JOIN businesses b ON b.id = p.business_id ORDER BY (p.status = 'pendiente') DESC, p.created_at DESC LIMIT 100`),
+  ]);
+  res.json({
+    ...(await siteSettings(req.q)),
+    plans: publicPlans(),
+    businesses: businesses.map((b) => ({ id: b.id, name: b.name, slug: b.slug, city: b.city, ownerEmail: b.owner_email, whatsapp: b.whatsapp, createdAt: b.created_at, plan: ownerPlan(b) })),
+    payments: payments.map((p) => ({ ...publicPayment(p), businessId: p.business_id, businessName: p.business_name, slug: p.slug })),
+  });
+});
+
+// Aprobar un pago suma un mes o un año al plan que se pagó; rechazarlo no cambia nada.
+app.post('/api/admin/payments/:id', requireAdmin, async (req, res) => {
+  const status = ['aprobado', 'rechazado'].includes(req.body.status) ? req.body.status : fail(400, 'Estado no válido');
+  await req.tx(async (q) => {
+    const p = (await one(q, 'SELECT * FROM plan_payments WHERE id = $1 FOR UPDATE', [toId(req.params.id)])) ?? fail(404, 'Pago no encontrado');
+    if (p.status !== 'pendiente') fail(409, 'Ese pago ya fue revisado');
+    await q('UPDATE plan_payments SET status = $1, reviewed_at = $2 WHERE id = $3', [status, Date.now(), p.id]);
+    if (status === 'aprobado') {
+      const b = await lockBiz(q, p.business_id);
+      await q('UPDATE businesses SET plan = $1, plan_until = $2, plan_trial = 0 WHERE id = $3', [p.plan, extendUntil(b, p.period), b.id]);
+    }
+  });
+  res.json({ ok: true });
+});
+
+// Cambiar el plan a mano: { plan, forever } o { plan, days } (días desde hoy).
+app.put('/api/admin/businesses/:id/plan', requireAdmin, async (req, res) => {
+  const plan = PLANS[String(req.body.plan ?? '')] ?? fail(400, 'Plan no válido');
+  const until = req.body.forever === true ? null : Date.now() + int(req.body.days, { field: 'Los días', min: 1, max: 3660 }) * 864e5;
+  const b = await one(req.q, 'UPDATE businesses SET plan = $1, plan_until = $2, plan_trial = 0 WHERE id = $3 RETURNING *', [plan.key, until, toId(req.params.id)]);
+  if (!b) fail(404, 'Negocio no encontrado');
+  res.json({ plan: ownerPlan(b) });
+});
+
+app.put('/api/admin/settings', requireAdmin, async (req, res) => {
+  const payInfo = text(req.body.payInfo, { field: 'Los datos de pago', max: 1000 });
+  const payWhatsapp = String(req.body.payWhatsapp ?? '').replace(/\D/g, '').slice(0, 15);
+  await req.tx(async (q) => {
+    for (const [key, value] of [['pay_info', payInfo], ['pay_whatsapp', payWhatsapp]]) {
+      await q('INSERT INTO app_settings (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', [key, value]);
+    }
+  });
+  res.json({ ok: true });
 });
 
 // ---------- Errores ----------

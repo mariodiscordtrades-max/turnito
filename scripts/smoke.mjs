@@ -5,6 +5,7 @@
 // Hace unas 25 citas: más de 2 pasadas por hora desde la misma IP chocan con el límite de citas (429).
 
 const BASE = (process.argv[2] || 'http://localhost:3000').replace(/\/$/, '');
+const DEMO_EMAIL = process.env.DEMO_EMAIL || 'demo@turnito.app'; // las bases nuevas usan demo@veni.app
 let cookie = '';
 let failures = 0;
 
@@ -237,10 +238,10 @@ check('CSP también en las páginas', page.headers.get('content-security-policy'
 check('petición desde otro sitio bloqueada', (await fetch(`${BASE}/api/auth/logout`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://malicioso.example' }, body: '{}' })).status, 403);
 // Solo con DEMO_PASSWORD (la contraseña no se guarda en el código). Solo lectura: el negocio demo es real.
 if (process.env.DEMO_PASSWORD) {
-  check('login demo', (await call('POST', '/api/auth/login', { email: 'demo@turnito.app', password: process.env.DEMO_PASSWORD }))[0], 200);
+  check('login demo', (await call('POST', '/api/auth/login', { email: DEMO_EMAIL, password: process.env.DEMO_PASSWORD }))[0], 200);
   check('panel demo', ((await call('GET', '/api/my/services'))[1]?.services?.length ?? 0) > 0, true);
 }
-check('login incorrecto', (await call('POST', '/api/auth/login', { email: 'demo@turnito.app', password: 'nope' }))[0], 401);
+check('login incorrecto', (await call('POST', '/api/auth/login', { email: DEMO_EMAIL, password: 'nope' }))[0], 401);
 
 console.log(failures ? `\n${failures} prueba(s) fallaron` : '\nTodo correcto');
 process.exit(failures ? 1 : 0);

@@ -214,7 +214,9 @@ if (nowMin < 40) {
 // ----- Perfil del cliente y notas -----
 {
   const cel = phone(77);
-  for (const [date, svc] of [[tue, corte.id], [wed, barba.id]]) {
+  // Un martes después: a estas alturas el miércoles puede estar lleno y el jueves solo trabaja Ana, que está de vacaciones.
+  const tue2 = new Date(Date.parse(tue) + 7 * 864e5).toISOString().slice(0, 10);
+  for (const [date, svc] of [[tue, corte.id], [tue2, barba.id]]) {
     const time = (await slots(svc, date)).at(-1);
     const r = await call('POST', '/api/my/appointments', { serviceId: svc, date, time, name: 'Luis Perfil', phone: cel, note: '', staffId: null });
     check(`cita para el perfil (${date})`, r[0], 201);
@@ -223,7 +225,7 @@ if (nowMin < 40) {
   const luis = clients.find((c) => c.name === 'Luis Perfil');
   check('el cliente aparece una vez con sus 2 citas', luis?.total, 2);
   let p = await call('GET', `/api/my/clients/profile?key=${encodeURIComponent(luis.key)}`);
-  check('perfil: historial con servicios y precios', [p[0], p[1].appointments.map((a) => [a.date, a.service, a.price])], [200, [[wed, 'Barba', 5], [tue, 'Corte', 10]]]);
+  check('perfil: historial con servicios y precios', [p[0], p[1].appointments.map((a) => [a.date, a.service, a.price])], [200, [[tue2, 'Barba', 5], [tue, 'Corte', 10]]]);
   check('perfil: sin nota al principio', p[1].note, '');
   check('guardar nota', (await call('PUT', '/api/my/clients/note', { key: luis.key, note: 'Degradado bajo, máquina 1' }))[0], 200);
   p = await call('GET', `/api/my/clients/profile?key=${encodeURIComponent(luis.key)}`);
@@ -241,6 +243,105 @@ if (nowMin < 40) {
   check('otro negocio no ve el perfil', (await call('GET', `/api/my/clients/profile?key=${encodeURIComponent(luis.key)}`))[0], 404);
   check('otro negocio no escribe la nota', (await call('PUT', '/api/my/clients/note', { key: luis.key, note: 'hack' }))[0], 404);
   cookie = mine;
+}
+
+// ----- Planes, videos, correo y administración -----
+{
+  const { planState, limitsOf, extendUntil, DAY } = await import(new URL('../lib/plans.js', import.meta.url));
+  const now = Date.UTC(2026, 0, 10);
+  const b = (until, plan = 'pro', trial = 0) => ({ plan, plan_until: until, plan_trial: trial });
+  check('plan sin vencimiento', [planState(b(null), now).forever, limitsOf(b(null), now).bookings], [true, true]);
+  check('plan al día', [planState(b(now + 5 * DAY), now).daysLeft, limitsOf(b(now + 5 * DAY), now).pro], [5, true]);
+  check('vencido hace 2 días: en gracia, sigue recibiendo reservas', [planState(b(now - 2 * DAY), now).grace, limitsOf(b(now - 2 * DAY), now).bookings], [true, true]);
+  check('vencido hace 4 días: sin reservas y con lo del Básico', [limitsOf(b(now - 4 * DAY), now).bookings, limitsOf(b(now - 4 * DAY), now).pro], [false, false]);
+  check('pagar en la prueba suma después de la prueba', extendUntil(b(now + 10 * DAY, 'pro', 1), 'mes', now), now + 40 * DAY);
+  check('pagar ya vencido suma desde hoy', extendUntil(b(now - 9 * DAY), 'año', now), now + 365 * DAY);
+
+  const plan = (await call('GET', '/api/me'))[1].business.plan;
+  check('negocio nuevo: 60 días de prueba del plan Pro', [plan.key, plan.trial, plan.daysLeft, plan.limits.pro], ['pro', true, 60, true]);
+  const pl = (await call('GET', '/api/my/plan'))[1];
+  check('tres planes con sus precios', pl.plans.map((x) => [x.key, x.month, x.year]), [['basico', 10, 100], ['pro', 20, 200], ['elite', 35, 350]]);
+  check('pago sin referencia', (await call('POST', '/api/my/plan/payment', { plan: 'pro', period: 'mes', method: 'pago_movil', ref: '' }))[0], 400);
+  check('pago con plan inventado', (await call('POST', '/api/my/plan/payment', { plan: 'oro', period: 'mes', method: 'zelle', ref: '123456' }))[0], 400);
+  const pay = await call('POST', '/api/my/plan/payment', { plan: 'pro', period: 'año', method: 'zelle', ref: `ZL-${run}` });
+  check('pago reportado', [pay[0], pay[1].payment.amount, pay[1].payment.status], [201, 200, 'pendiente']);
+  check('un negocio no entra a la administración', (await call('GET', '/api/admin/overview'))[0], 404);
+  check('exportar a Excel es del Élite', (await call('GET', '/api/my/export.csv'))[0], 403);
+
+  // Videos (en local se suben al servidor; en Vercel, directo a Blob)
+  const vs = await call('POST', '/api/my/videos/start', { type: 'video/mp4', size: 2048, duration: 12 });
+  check('permiso para subir un video', [vs[0], vs[1].mode], [200, 'local']);
+  check('video muy largo', (await call('POST', '/api/my/videos/start', { type: 'video/mp4', size: 2048, duration: 95 }))[0], 400);
+  check('video muy pesado', (await call('POST', '/api/my/videos/start', { type: 'video/mp4', size: 80 * 1048576, duration: 10 }))[0], 400);
+  check('archivo que no es video', (await call('POST', '/api/my/videos/start', { type: 'image/gif', size: 2048 }))[0], 400);
+  const raw = await fetch(`${BASE}/api/my/videos/local?pathname=${encodeURIComponent(vs[1].pathname)}`, {
+    method: 'POST', headers: { 'Content-Type': 'video/mp4', 'x-forwarded-for': ip, cookie }, body: Buffer.alloc(2048, 1),
+  });
+  const up = await raw.json();
+  check('video subido', raw.status, 201);
+  check('no se agrega un video ajeno', (await call('POST', '/api/my/videos', { url: '/uploads/b1/video/aaaaaaaaaaaaaaaa.mp4', w: 720, h: 1280 }))[0], 400);
+  const vid = await call('POST', '/api/my/videos', { url: up.url, w: 720, h: 1280, duration: 12 });
+  check('video en la galería', [vid[0], vid[1].photo.kind, vid[1].photo.duration], [201, 'video', 12]);
+  check('el mismo video dos veces', (await call('POST', '/api/my/videos', { url: up.url, w: 720, h: 1280 }))[0], 409);
+  check('el video se ve en la página pública', (await call('GET', `/api/businesses/${slug}`))[1].gallery.some((g) => g.kind === 'video' && g.url === up.url), true);
+  check('el video se puede ver', (await fetch(BASE + up.url)).headers.get('content-type'), 'video/mp4');
+  check('borrar el video', (await call('DELETE', `/api/my/gallery/${vid[1].photo.id}`))[0], 200);
+  check('el archivo del video se borró', (await fetch(BASE + up.url)).status, 404);
+
+  // Cambiar el correo de la cuenta
+  const newEmail = `nuevo-${run}@example.test`;
+  check('cambiar correo con contraseña equivocada', (await call('PUT', '/api/auth/email', { email: newEmail, password: 'otra-cosa' }))[0], 400);
+  check('cambiar correo a uno que ya existe', (await call('PUT', '/api/auth/email', { email: `otro-${run}@example.test`, password: 'prueba-1234' }))[0], 409);
+  check('cambiar correo', (await call('PUT', '/api/auth/email', { email: newEmail, password: 'prueba-1234' }))[1], { ok: true, email: newEmail });
+  const owner = cookie;
+  cookie = '';
+  check('entrar con el correo nuevo', (await call('POST', '/api/auth/login', { email: newEmail, password: 'prueba-1234' }))[0], 200);
+  cookie = '';
+  check('el correo viejo ya no entra', (await call('POST', '/api/auth/login', { email: `equipo-${run}@example.test`, password: 'prueba-1234' }))[0], 401);
+
+  // Administración (el servidor local tiene ADMIN_EMAILS=admin-prueba@example.test en .claude/launch.json)
+  cookie = '';
+  let r = await call('POST', '/api/auth/register', { name: 'Admin Prueba', email: 'admin-prueba@example.test', password: 'prueba-admin-1234', terms: true });
+  if (r[0] === 409) r = await call('POST', '/api/auth/login', { email: 'admin-prueba@example.test', password: 'prueba-admin-1234' });
+  const admin = cookie;
+  const ov = await call('GET', '/api/admin/overview');
+  if (ov[0] !== 200) {
+    console.log('… administración: se salta (el servidor no tiene ADMIN_EMAILS=admin-prueba@example.test)');
+  } else {
+    const p1 = ov[1].payments.find((x) => x.ref === `ZL-${run}`);
+    const bizId = ov[1].businesses.find((x) => x.slug === slug).id;
+    check('la administración ve el pago', p1?.status, 'pendiente');
+    check('aprobar el pago', (await call('POST', `/api/admin/payments/${p1.id}`, { status: 'aprobado' }))[0], 200);
+    check('no se aprueba dos veces', (await call('POST', `/api/admin/payments/${p1.id}`, { status: 'aprobado' }))[0], 409);
+    cookie = owner;
+    const after = (await call('GET', '/api/me'))[1].business.plan;
+    check('el año se suma después de la prueba (60 + 365 días)', [after.key, after.trial, after.daysLeft], ['pro', false, 425]);
+    check('el negocio ve su pago confirmado', (await call('GET', '/api/my/plan'))[1].payments[0].status, 'aprobado');
+
+    cookie = admin;
+    check('pasar el negocio a Básico', (await call('PUT', `/api/admin/businesses/${bizId}/plan`, { plan: 'basico', days: 30 }))[0], 200);
+    cookie = owner;
+    check('Básico: sin estadísticas', (await call('GET', '/api/my/stats'))[0], 403);
+    check('Básico: sin fichas de clientes', (await call('GET', '/api/my/clients/profile?key=x'))[0], 403);
+    check('Básico: sin responder reseñas', (await call('PUT', '/api/my/reviews/1/reply', { reply: 'Gracias' }))[0], 403);
+    check('Básico: sin activar la seña', (await call('PUT', '/api/my/deposit', { on: true, type: 'pct', amount: 50, bank: '0134', phone: '0414-1234567', doc: 'V-12345678', holder: 'Pedro' }))[0], 403);
+    check('Básico: sin videos', (await call('POST', '/api/my/videos/start', { type: 'video/mp4', size: 2048, duration: 10 }))[0], 403);
+    check('Básico: un solo profesional', (await call('POST', '/api/my/staff', { name: 'Otra', serviceIds: [] }))[0], 403);
+    check('Básico: la agenda sigue funcionando', (await call('GET', `/api/my/appointments?date=${tue}`))[0], 200);
+
+    cookie = admin;
+    check('Élite para siempre', (await call('PUT', `/api/admin/businesses/${bizId}/plan`, { plan: 'elite', forever: true }))[1].plan.forever, true);
+    check('guardar datos de pago', (await call('PUT', '/api/admin/settings', { payInfo: 'Pago Móvil de prueba', payWhatsapp: '+58 414-000-0000' }))[0], 200);
+    cookie = owner;
+    check('el negocio ve los datos de pago', [(await call('GET', '/api/my/plan'))[1].payInfo, (await call('GET', '/api/my/plan'))[1].payWhatsapp], ['Pago Móvil de prueba', '584140000000']);
+    const csv = await fetch(`${BASE}/api/my/export.csv`, { headers: { cookie, 'x-forwarded-for': ip } });
+    const body = await csv.text();
+    check('Élite: citas en Excel', [csv.status, body.includes('"Fecha";"Hora";"Cliente"'), body.includes('"Luis Perfil"')], [200, true, true]);
+    check('Élite en la página pública', (await call('GET', `/api/businesses/${slug}`))[1].business.elite, true);
+    const list = (await call('GET', '/api/businesses?city=Maracaibo'))[1].businesses;
+    check('Élite primero en la búsqueda de su ciudad', list[0].elite, true);
+  }
+  cookie = owner;
 }
 
 console.log(failures ? `\n${failures} fallo(s)` : '\nTodo correcto');

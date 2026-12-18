@@ -11,9 +11,10 @@
 
 ## Para negocios
 
-- [Crear una página de citas](https://veniapp.vercel.app/entrar?registro=1): gratis, sin tarjeta, lista en unos minutos.
+- [Crear una página de citas](https://veniapp.vercel.app/entrar?registro=1): 60 días de prueba con todo el plan Pro, sin tarjeta, lista en unos minutos.
+- [Planes](https://veniapp.vercel.app/#planes): Básico $10 al mes, Pro $20 al mes y Élite $35 al mes (o 10 meses al año). Se paga en dólares o en bolívares a la tasa BCV, por Pago Móvil, Zelle o Binance.
 - La página del negocio tiene su propio enlace para ponerlo en Instagram o en el estado de WhatsApp.
-- Panel: agenda por día, equipo con horarios propios, bloqueos y días libres, citas dictadas con la voz, reseñas con respuesta del dueño, estadísticas de visitas y avisos al celular.
+- Panel: agenda por día, equipo con horarios propios, bloqueos y días libres, citas dictadas con la voz, reseñas con respuesta del dueño, estadísticas de visitas, avisos al celular, y fotos y videos de los trabajos.
 - App para Android disponible.
 
 ## Información legal

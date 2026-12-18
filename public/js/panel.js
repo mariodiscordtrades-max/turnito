@@ -242,7 +242,10 @@ function bindBusinessForm(isNew) {
 
 // ---------- Estructura del panel ----------
 
-const TABS = [['agenda', 'Agenda'], ['clientes', 'Clientes'], ['resenas', 'Reseñas'], ['resumen', 'Resumen'], ['servicios', 'Servicios'], ['horario', 'Horario'], ['equipo', 'Equipo'], ['fotos', 'Fotos'], ['perfil', 'Perfil']];
+const TABS = [['agenda', 'Agenda'], ['clientes', 'Clientes'], ['resenas', 'Reseñas'], ['resumen', 'Resumen'], ['servicios', 'Servicios'], ['horario', 'Horario'], ['equipo', 'Equipo'], ['fotos', 'Fotos'], ['perfil', 'Perfil'], ['plan', 'Mi plan']];
+// Pestañas que trae el plan Pro: con el Básico muestran qué ganan al cambiarse.
+const PRO_TABS = { clientes: 'Fichas de tus clientes con su historial y tus notas', resumen: 'Estadísticas de tus citas, ingresos y de dónde llegan tus visitas' };
+const isPro = () => state.biz.plan?.limits.pro !== false;
 
 // Iconos de trazo (heredan el color del texto).
 const svg = (paths) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${paths}</svg>`;
@@ -258,6 +261,8 @@ const ICON = {
   equipo: svg('<circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c1-3.5 3.5-5.5 6.5-5.5s5.5 2 6.5 5.5"/><circle cx="17" cy="9" r="2.8"/><path d="M16.5 14.6c2.5.2 4.2 2 5 4.9"/>'),
   bell: svg('<path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20.5a2 2 0 0 0 4 0"/>'),
   lock: svg('<rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>'),
+  plan: svg('<path d="m3 8 4.5 4L12 5l4.5 7L21 8l-2 11H5z"/>'),
+  video: svg('<rect x="3" y="5" width="13" height="14" rx="3"/><path d="m16 10 5-3v10l-5-3"/>'),
   copy: svg('<rect x="9" y="9" width="12" height="12" rx="2.5"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/>'),
   check: svg('<path d="m5 12.5 4.5 4.5L19 7.5"/>'),
   external: svg('<path d="M14 4h6v6M20 4l-9 9M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>'),
@@ -402,9 +407,10 @@ function renderShell() {
         ${b.bolivares ? rateChip(b) : ''}
       </div>
     </header>
+    ${planBannerHtml(b.plan)}
     <div id="no-svc"></div>
     <nav class="ptabs" role="tablist">${TABS.map(
-      ([k, l]) => `<button class="ptab ${k === state.tab ? 'on' : ''}" data-tab="${k}" role="tab" aria-selected="${k === state.tab}">${ICON[k]}<span>${l}</span></button>`,
+      ([k, l]) => `<button class="ptab ${k === state.tab ? 'on' : ''}" data-tab="${k}" role="tab" aria-selected="${k === state.tab}">${ICON[k]}<span>${l}</span>${PRO_TABS[k] && !isPro() ? `<span class="ptab-lock" aria-label="Plan Pro">${ICON.lock}</span>` : ''}</button>`,
     ).join('')}</nav>
     <section id="tab"></section>`;
 
@@ -425,6 +431,7 @@ function renderShell() {
       prompt('Copia tu enlace:', link);
     }
   };
+  for (const go of $$('[data-go-plan]')) go.onclick = () => openTab('plan');
   for (const t of $$('.ptab')) {
     t.onclick = () => {
       state.tab = t.dataset.tab;
@@ -453,12 +460,23 @@ async function checkServices() {
 let renderTicket = 0;
 const stale = (ticket) => ticket !== renderTicket;
 
+/** Cambia de pestaña como si se tocara (p. ej. «Ver planes»). */
+function openTab(tab) {
+  $(`.ptab[data-tab="${tab}"]`)?.click();
+  scrollTo({ top: 0, behavior: 'smooth' });
+}
+
 function renderTab() {
   const el = $('#tab');
   const ticket = ++renderTicket;
   el.onsubmit = el.onclick = el.onchange = null; // cada pestaña pone sus propios manejadores
   el.innerHTML = '<div class="spinner"></div>';
-  ({ agenda: renderAgenda, clientes: renderClients, resenas: renderReviews, resumen: renderStats, servicios: renderServices, horario: renderHours, equipo: renderTeam, fotos: renderPhotos, perfil: renderProfile })[state.tab]?.(el, ticket)
+  if (PRO_TABS[state.tab] && !isPro()) {
+    el.innerHTML = proLockHtml(PRO_TABS[state.tab]);
+    el.onclick = (e) => e.target.closest('[data-go-plan]') && openTab('plan');
+    return;
+  }
+  ({ agenda: renderAgenda, clientes: renderClients, resenas: renderReviews, resumen: renderStats, servicios: renderServices, horario: renderHours, equipo: renderTeam, fotos: renderPhotos, perfil: renderProfile, plan: renderPlan })[state.tab]?.(el, ticket)
     ?.catch((err) => {
       if (!stale(ticket)) el.innerHTML = `<div class="empty">${esc(err.message)}</div>`;
     });
@@ -951,6 +969,7 @@ const minutesOf = (t) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
 const isHHMM = (t) => /^\d{2}:\d{2}$/.test(t);
 
 function openVoiceAppointment() {
+  if (!isPro()) return toast('Dictar citas con la voz viene con el plan Pro. Míralo en la pestaña Mi plan.', 'err');
   const b = state.biz;
   const services = state.activeServices ?? [];
   if (!services.length) return toast('Primero agrega un servicio en la pestaña Servicios.', 'err');
@@ -2143,13 +2162,17 @@ const PHOTO_SIZES = {
 };
 
 function galleryItem(g, i, all) {
+  const media =
+    g.kind === 'video'
+      ? `<video src="${esc(g.url)}#t=0.1" muted playsinline preload="metadata" aria-label="${esc(g.caption || 'Video')}"></video><span class="gal-badge">${ICON.video}${g.duration ? `0:${String(Math.round(g.duration)).padStart(2, '0')}` : ''}</span>`
+      : `<img src="${esc(g.url)}" alt="${esc(g.caption)}" loading="lazy" decoding="async">`;
   return `
-    <div class="gal-item" data-id="${g.id}">
-      <img src="${esc(g.url)}" alt="${esc(g.caption)}" loading="lazy" decoding="async">
+    <div class="gal-item ${g.kind === 'video' ? 'is-video' : ''}" data-id="${g.id}" data-kind="${g.kind || 'photo'}">
+      ${media}
       <div class="gal-tools">
         <button type="button" class="icon-btn" data-move="-1" ${i === 0 ? 'disabled' : ''} aria-label="Mover antes">‹</button>
         <button type="button" class="icon-btn" data-move="1" ${i === all.length - 1 ? 'disabled' : ''} aria-label="Mover después">›</button>
-        <button type="button" class="icon-btn danger" data-del aria-label="Borrar foto">✕</button>
+        <button type="button" class="icon-btn danger" data-del aria-label="${g.kind === 'video' ? 'Borrar video' : 'Borrar foto'}">✕</button>
       </div>
       <input class="gal-caption" data-caption value="${esc(g.caption)}" placeholder="Descripción (opcional)" maxlength="140" aria-label="Descripción de la foto">
     </div>`;
@@ -2163,7 +2186,10 @@ async function renderPhotos(el, ticket) {
   }
   const { gallery } = await api('/api/my/gallery');
   if (stale(ticket)) return;
-  const max = state.config.maxGallery;
+  const lim = b.plan?.limits ?? { photos: state.config.maxGallery, videos: 0 };
+  const max = lim.photos;
+  const photos = gallery.filter((g) => g.kind !== 'video').length;
+  const videos = gallery.length - photos;
 
   el.innerHTML = `
     <div class="card form-card photo-card">
@@ -2183,14 +2209,21 @@ async function renderPhotos(el, ticket) {
       <div class="row-between">
         <div>
           <h3 style="margin:0">Trabajos realizados</h3>
-          <p class="muted small" style="margin:4px 0 0">Tus mejores cortes, uñas, peinados… ${gallery.length}/${max} fotos.</p>
+          <p class="muted small" style="margin:4px 0 0">Tus mejores cortes, uñas, peinados… ${photos}/${max} fotos${lim.videos ? ` · ${videos}/${lim.videos} videos` : ''}.</p>
         </div>
-        ${
-          gallery.length < max
-            ? `<label class="btn btn-sm">Agregar fotos<input type="file" accept="image/jpeg,image/png,image/webp,image/heic" multiple hidden data-up="gallery"></label>`
-            : ''
-        }
+        <div class="actions">
+          ${photos < max ? `<label class="btn btn-sm">Agregar fotos<input type="file" accept="image/jpeg,image/png,image/webp,image/heic" multiple hidden data-up="gallery"></label>` : ''}
+          ${
+            lim.videos
+              ? videos < lim.videos
+                ? `<label class="btn btn-sm btn-ghost">${ICON.video}Agregar video<input type="file" accept="video/mp4,video/quicktime,video/webm" hidden data-video></label>`
+                : ''
+              : '<button type="button" class="btn btn-sm btn-ghost" data-go-plan>' + ICON.lock + 'Videos con el plan Pro</button>'
+          }
+        </div>
       </div>
+      ${lim.videos ? '<p class="hint" style="margin:8px 0 0">Videos de hasta 60 segundos y 50 MB. Graba en vertical para que se vean mejor en el celular.</p>' : ''}
+      <div class="upload-progress" id="video-progress" hidden><span></span></div>
       <div class="gallery-admin">
         ${gallery.length ? gallery.map(galleryItem).join('') : '<div class="empty" style="grid-column:1/-1">Aún no hay fotos. Las páginas con fotos de trabajos reciben muchas más citas.</div>'}
       </div>
@@ -2205,6 +2238,26 @@ async function renderPhotos(el, ticket) {
         await api(`/api/my/gallery/${id}`, { method: 'PATCH', body: { caption: input.value } });
         toast('Descripción guardada');
       } catch (err) {
+        toast(err.message, 'err');
+      }
+      return;
+    }
+    // Subida de un video
+    if (input.matches('[data-video]')) {
+      const file = input.files[0];
+      input.value = '';
+      if (!file) return;
+      const bar = $('#video-progress');
+      bar.hidden = false;
+      try {
+        await uploadVideo(file, (pct) => {
+          bar.firstElementChild.style.width = `${pct}%`;
+          bar.dataset.label = pct < 100 ? `Subiendo video… ${pct}%` : 'Guardando…';
+        });
+        toast('Video subido. Ya se ve en tu página.');
+        renderTab();
+      } catch (err) {
+        bar.hidden = true;
         toast(err.message, 'err');
       }
       return;
@@ -2235,6 +2288,7 @@ async function renderPhotos(el, ticket) {
   el.onclick = async (e) => {
     const btn = e.target.closest('button');
     if (!btn) return;
+    if (btn.matches('[data-go-plan]')) return openTab('plan');
     try {
       if (btn.dataset.rm) {
         if (!confirm(btn.dataset.rm === 'avatar' ? '¿Quitar la foto de perfil?' : '¿Quitar la portada?')) return;
@@ -2245,9 +2299,10 @@ async function renderPhotos(el, ticket) {
       const item = btn.closest('.gal-item');
       if (!item) return;
       if (btn.matches('[data-del]')) {
-        if (!confirm('¿Borrar esta foto de la galería?')) return;
+        const isVideo = item.dataset.kind === 'video';
+        if (!confirm(isVideo ? '¿Borrar este video de la galería?' : '¿Borrar esta foto de la galería?')) return;
         await api(`/api/my/gallery/${item.dataset.id}`, { method: 'DELETE' });
-        toast('Foto borrada');
+        toast(isVideo ? 'Video borrado' : 'Foto borrada');
         renderTab();
       } else if (btn.dataset.move) {
         const ids = $$('.gal-item', el).map((n) => Number(n.dataset.id));
@@ -2283,10 +2338,41 @@ async function renderProfile(el) {
         </div>
         <button class="btn btn-ghost" type="submit">Cambiar contraseña</button>
       </form>
+    </div>
+    <div class="card form-card" style="margin-top:20px">
+      <h3>Correo de tu cuenta</h3>
+      <p class="muted small" style="margin-top:0">Ahora entras con <b id="my-email">${esc(state.user.email)}</b>.</p>
+      <form id="email-form" novalidate>
+        <div id="email-error"></div>
+        <div class="field-row">
+          <div class="field"><label for="e-new">Correo nuevo</label><input id="e-new" name="email" type="email" autocomplete="email" required maxlength="120"></div>
+          <div class="field"><label for="e-pass">Tu contraseña</label><input id="e-pass" name="password" type="password" autocomplete="current-password" required></div>
+        </div>
+        <button class="btn btn-ghost" type="submit">Cambiar correo</button>
+      </form>
     </div>`;
   bindBusinessForm(false);
   bindLocationSettings();
   bindDepositSettings();
+  $('#email-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const form = e.target;
+    const btn = form.querySelector('button');
+    btn.disabled = true;
+    try {
+      const { email } = await api('/api/auth/email', { method: 'PUT', body: { email: form.email.value, password: form.password.value } });
+      state.user.email = email;
+      $('#my-email').textContent = email;
+      form.reset();
+      $('#email-error').innerHTML = '';
+      toast('Correo cambiado. Desde ahora entras con el nuevo.');
+    } catch (err) {
+      $('#email-error').innerHTML = `<div class="error-msg">${esc(err.message)}</div>`;
+    } finally {
+      btn.disabled = false;
+    }
+  });
   $('#pass-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     e.stopPropagation(); // que no lo reciba el manejador general de la pestaña
@@ -3197,4 +3283,217 @@ function bindLocationSettings() {
       { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 },
     );
   });
+}
+
+// ---------- Mi plan ----------
+
+// Lo que trae cada plan, en el orden en que se muestra (lo mismo que dice la portada).
+const PLAN_FEATURES = {
+  basico: ['Tu página de citas con tu enlace', 'Reservas y agenda sin límite', 'Servicios, horario y hasta 6 fotos', '1 profesional', 'Recordatorio por WhatsApp con un toque', 'Cartel con código QR'],
+  pro: ['Todo lo del Básico', 'Avisos al celular de cada cita', 'Dictar citas con la voz', 'Seña por Pago Móvil', 'Fichas de clientes con notas', 'Estadísticas de tus citas y visitas', 'Responder reseñas', 'Hasta 5 profesionales', '30 fotos y 5 videos'],
+  elite: ['Todo lo del Pro', 'Profesionales sin límite', 'Insignia dorada «Negocio Élite»', 'Primero en la búsqueda de tu ciudad', 'Te armamos tu página', 'Reporte del mes por WhatsApp', 'Tus citas en Excel', 'Atención por WhatsApp en menos de 1 hora', '60 fotos y 15 videos'],
+};
+const fullDate = (ms) => new Intl.DateTimeFormat('es', { day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(ms));
+const GRACE_MS = 3 * 864e5;
+
+function planStatusText(p) {
+  if (p.forever) return `Tu plan ${p.name} no vence. Eres de los primeros negocios en Vení: gracias por confiar desde el principio.`;
+  if (p.expired) return 'Tu plan venció y tu página no está recibiendo reservas. Elige un plan para reactivarla; no se borró nada.';
+  if (p.grace) return `Tu plan venció. Tu página sigue recibiendo reservas hasta el ${fullDate(p.until + GRACE_MS)}.`;
+  if (p.trial) return `Te quedan ${p.daysLeft} ${p.daysLeft === 1 ? 'día' : 'días'} de prueba con todo lo del plan Pro, hasta el ${fullDate(p.until)}.`;
+  return `Activo hasta el ${fullDate(p.until)} (${p.daysLeft} ${p.daysLeft === 1 ? 'día' : 'días'}).`;
+}
+
+function planBannerHtml(p) {
+  if (!p || p.forever) return '';
+  const btn = '<button type="button" class="btn btn-sm" data-go-plan>Ver planes</button>';
+  if (p.expired) return `<div class="banner banner-warn plan-banner"><div><b>Tu página no está recibiendo reservas.</b> Tu plan venció; elige uno para que tus clientes vuelvan a agendar.</div>${btn}</div>`;
+  if (p.grace) return `<div class="banner banner-warn plan-banner"><div><b>Tu plan venció.</b> Paga antes del ${fullDate(p.until + GRACE_MS)} para seguir recibiendo reservas.</div>${btn}</div>`;
+  if (p.trial && p.daysLeft <= 10) return `<div class="banner plan-banner"><div><b>Te ${p.daysLeft === 1 ? 'queda 1 día' : `quedan ${p.daysLeft} días`} de prueba del plan Pro.</b> Elige tu plan para seguir sin cortes.</div>${btn}</div>`;
+  if (!p.trial && p.daysLeft <= 5) return `<div class="banner plan-banner"><div><b>Tu plan ${esc(p.name)} vence en ${p.daysLeft} ${p.daysLeft === 1 ? 'día' : 'días'}.</b></div>${btn}</div>`;
+  return '';
+}
+
+function proLockHtml(what) {
+  return `
+    <div class="card pro-lock">
+      <span class="pro-lock-ico">${ICON.lock}</span>
+      <h3>Esto viene con el plan Pro</h3>
+      <p class="muted">${esc(what)}. Tu plan es ${esc(state.biz.plan?.name ?? 'Básico')}.</p>
+      <button type="button" class="btn" data-go-plan>Ver planes</button>
+    </div>`;
+}
+
+async function renderPlan(el, ticket) {
+  const [data, rates] = await Promise.all([api('/api/my/plan'), api('/api/rates').catch(() => ({}))]);
+  if (stale(ticket)) return;
+  const p = data.plan;
+  state.biz.plan = p;
+  let period = 'mes';
+  let picked = null;
+  const price = (x) => (period === 'año' ? x.year : x.month);
+  const bsOf = (usd) => (rates.usd && state.biz.bolivares ? ` · Bs. ${new Intl.NumberFormat('es-VE', { maximumFractionDigits: 2 }).format(usd * rates.usd)} a la tasa BCV de hoy` : '');
+  const STATUS = { pendiente: 'Esperando revisión', aprobado: 'Confirmado', rechazado: 'No lo encontramos' };
+
+  const card = (x) => {
+    const current = x.key === p.key && !p.trial && !p.expired;
+    return `
+      <div class="plan-card ${x.key === 'pro' ? 'featured' : ''} ${current ? 'current' : ''}">
+        ${x.key === 'pro' ? '<span class="plan-tag">El más elegido</span>' : ''}
+        <h3>${esc(x.name)}</h3>
+        <p class="plan-price"><b>$${price(x)}</b><span>/${period}</span></p>
+        <ul class="plan-feats">${PLAN_FEATURES[x.key].map((f) => `<li>${ICON.check}${esc(f)}</li>`).join('')}</ul>
+        <button type="button" class="btn ${x.key === 'pro' ? '' : 'btn-ghost'}" data-pick="${x.key}">${current ? (p.forever ? 'Tu plan' : `Renovar ${esc(x.name)}`) : `Elegir ${esc(x.name)}`}</button>
+      </div>`;
+  };
+
+  const draw = () => {
+    el.innerHTML = `
+      <div class="card form-card plan-now">
+        <span class="eyebrow">Tu plan</span>
+        <h3>${esc(p.name)}${p.trial ? ' · prueba' : ''}${p.forever ? ' · sin vencimiento' : ''}</h3>
+        <p class="muted" style="margin:6px 0 0">${planStatusText(p)}</p>
+        ${p.limits.elite ? `<a class="btn btn-sm btn-ghost" style="margin-top:14px" href="/api/my/export.csv" download>Descargar mis citas para Excel</a>` : ''}
+      </div>
+      <div class="period-switch" role="group" aria-label="Forma de pago">
+        <button type="button" data-period="mes" aria-pressed="${period === 'mes'}">Mensual</button>
+        <button type="button" data-period="año" aria-pressed="${period === 'año'}">Anual <small>2 meses gratis</small></button>
+      </div>
+      <div class="plan-grid">${data.plans.map(card).join('')}</div>
+      <div id="pay-box"></div>
+      ${
+        data.payments.length
+          ? `<div class="card form-card" style="margin-top:20px"><h3>Tus pagos</h3><ul class="pay-list">${data.payments
+              .map((x) => `<li><span>${esc(x.planName)} · ${x.period === 'año' ? '1 año' : '1 mes'} · $${x.amount} por ${esc(x.methodLabel)}<small>Ref. ${esc(x.ref)} · ${fullDate(x.createdAt)}</small></span><span class="pay-status ${x.status}">${STATUS[x.status] ?? esc(x.status)}</span></li>`)
+              .join('')}</ul></div>`
+          : ''
+      }`;
+  };
+
+  const payBox = (key) => {
+    const x = data.plans.find((pl) => pl.key === key);
+    const amount = price(x);
+    const wa = data.payWhatsapp
+      ? `https://wa.me/${data.payWhatsapp}?text=${encodeURIComponent(`Hola, quiero pagar el plan ${x.name} (${period === 'año' ? 'anual' : 'mensual'}) de Vení para ${state.biz.name}.`)}`
+      : '';
+    $('#pay-box').innerHTML = `
+      <div class="card form-card pay-card">
+        <h3>Pagar el plan ${esc(x.name)} · $${amount} por ${period === 'año' ? '1 año' : '1 mes'}</h3>
+        <p class="muted small" style="margin-top:0">$${amount}${bsOf(amount)}.</p>
+        <ol class="pay-steps">
+          <li><b>Paga</b> ${data.payInfo ? `con estos datos:<pre class="pay-info">${esc(data.payInfo)}</pre>` : 'por Pago Móvil, Zelle o Binance. Escríbenos y te pasamos los datos.'}
+            ${wa ? `<a class="btn btn-sm btn-ghost" href="${esc(wa)}" target="_blank" rel="noopener">Escribir por WhatsApp</a>` : ''}</li>
+          <li><b>Avísanos aquí</b> con la referencia. Revisamos el pago y activamos tu plan, normalmente el mismo día.</li>
+        </ol>
+        <form id="pay-form" novalidate>
+          <div id="pay-error"></div>
+          <div class="field-row">
+            <div class="field"><label for="pay-method">Cómo pagaste</label>
+              <select id="pay-method" name="method">${Object.entries(data.methods).map(([k, l]) => `<option value="${k}">${esc(l)}</option>`).join('')}</select></div>
+            <div class="field"><label for="pay-ref">Número de referencia</label><input id="pay-ref" name="ref" required minlength="4" maxlength="60" autocomplete="off" inputmode="text"></div>
+          </div>
+          <button class="btn" type="submit">Ya pagué</button>
+        </form>
+      </div>`;
+    $('#pay-box').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    $('#pay-form').onsubmit = async (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const form = e.target;
+      const btn = form.querySelector('button');
+      btn.disabled = true;
+      try {
+        await api('/api/my/plan/payment', { method: 'POST', body: { plan: key, period, method: form.method.value, ref: form.ref.value } });
+        toast('Listo. Revisamos tu pago y te activamos el plan.');
+        renderTab();
+      } catch (err) {
+        $('#pay-error').innerHTML = `<div class="error-msg">${esc(err.message)}</div>`;
+        btn.disabled = false;
+      }
+    };
+  };
+
+  draw();
+  el.onclick = (e) => {
+    const per = e.target.closest('[data-period]');
+    if (per) {
+      period = per.dataset.period;
+      draw();
+      if (picked) payBox(picked);
+      return;
+    }
+    const pick = e.target.closest('[data-pick]');
+    if (pick) {
+      if (p.forever && pick.dataset.pick === p.key) return toast('Tu plan no vence: no tienes que pagar nada.');
+      picked = pick.dataset.pick;
+      payBox(picked);
+    }
+  };
+}
+
+// ---------- Videos de la galería ----------
+
+const VIDEO_EXT = { mp4: 'video/mp4', m4v: 'video/mp4', mov: 'video/quicktime', webm: 'video/webm' };
+
+/** Medidas y duración del video, leídas en el teléfono antes de subirlo. */
+function videoMeta(file) {
+  return new Promise((resolve) => {
+    const v = document.createElement('video');
+    const url = URL.createObjectURL(file);
+    const done = (m) => {
+      URL.revokeObjectURL(url);
+      resolve(m);
+    };
+    v.preload = 'metadata';
+    v.muted = true;
+    v.onloadedmetadata = () => done({ w: v.videoWidth || 720, h: v.videoHeight || 1280, duration: v.duration });
+    v.onerror = () => done({ w: 720, h: 1280, duration: NaN }); // algunos formatos no se leen aquí pero sí se reproducen
+    v.src = url;
+  });
+}
+
+/** Envía el archivo con barra de progreso (fetch no informa del avance de la subida). */
+function sendWithProgress(method, url, body, headers, onProgress) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(method, url);
+    for (const [k, v] of Object.entries(headers)) xhr.setRequestHeader(k, v);
+    xhr.upload.onprogress = (e) => e.lengthComputable && onProgress(Math.min(99, Math.round((e.loaded / e.total) * 100)));
+    xhr.onload = () => {
+      let data = {};
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {}
+      if (xhr.status >= 200 && xhr.status < 300) return resolve(data);
+      reject(new Error(data.error?.message || data.error || 'No se pudo subir el video. Inténtalo de nuevo.'));
+    };
+    xhr.onerror = () => reject(new Error('Sin conexión. Revisa tu internet e intenta de nuevo.'));
+    xhr.send(body);
+  });
+}
+
+async function uploadVideo(file, onProgress) {
+  const type = file.type || VIDEO_EXT[file.name.split('.').pop().toLowerCase()] || '';
+  if (!Object.values(VIDEO_EXT).includes(type)) throw new Error('Ese archivo no es un video MP4, MOV o WebM.');
+  const meta = await videoMeta(file);
+  if (meta.duration > 61) throw new Error('El video dura más de 60 segundos. Recórtalo y vuelve a subirlo.');
+  const start = await api('/api/my/videos/start', { method: 'POST', body: { type, size: file.size, duration: Number.isFinite(meta.duration) ? meta.duration : null } });
+  onProgress(0);
+  const { url } =
+    start.mode === 'blob'
+      ? // Directo al almacenamiento de Vercel, con el permiso de un solo archivo que dio el servidor.
+        await sendWithProgress('PUT', `https://vercel.com/api/blob/?pathname=${encodeURIComponent(start.pathname)}`, file, {
+          authorization: `Bearer ${start.token}`,
+          'x-api-version': '13',
+          'x-api-blob-request-id': `${start.storeId}:${Date.now()}:${Math.random().toString(16).slice(2)}`,
+          'x-api-blob-request-attempt': '0',
+          'x-vercel-blob-store-id': start.storeId,
+          'x-vercel-blob-access': 'public',
+          'x-content-type': type,
+          'x-add-random-suffix': '0',
+          'x-cache-control-max-age': '31536000',
+        }, onProgress)
+      : await sendWithProgress('POST', `/api/my/videos/local?pathname=${encodeURIComponent(start.pathname)}`, file, { 'Content-Type': type }, onProgress);
+  onProgress(100);
+  return api('/api/my/videos', { method: 'POST', body: { url, w: Math.round(meta.w), h: Math.round(meta.h), duration: Number.isFinite(meta.duration) ? meta.duration : null } });
 }

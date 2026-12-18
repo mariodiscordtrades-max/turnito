@@ -4,8 +4,13 @@
     {
       "name": "turnito",
       "runtimeExecutable": "node",
-      "runtimeArgs": ["server.js"],
-      "port": 3000
+      "runtimeArgs": [
+        "server.js"
+      ],
+      "port": 3000,
+      "env": {
+        "ADMIN_EMAILS": "admin-prueba@example.test"
+      }
     }
   ]
 }

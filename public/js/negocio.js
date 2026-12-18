@@ -112,15 +112,22 @@ function render(hours) {
     : b.address ? `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${b.address}, ${b.city}, ${b.countryName}`)}` : null;
 
   const g = state.gallery;
+  const nVideos = g.filter((p) => p.kind === 'video').length;
+  const nPhotos = g.length - nVideos;
+  const countText = [nPhotos && `${nPhotos} foto${nPhotos === 1 ? '' : 's'}`, nVideos && `${nVideos} video${nVideos === 1 ? '' : 's'}`].filter(Boolean).join(' y ');
   const works = g.length
     ? `<div class="works load-in" style="--d:2">
-        <div class="row-between"><h2 style="margin:0">Trabajos realizados</h2><span class="muted small">${g.length} foto${g.length === 1 ? '' : 's'}</span></div>
+        <div class="row-between"><h2 style="margin:0">Trabajos realizados</h2><span class="muted small">${countText}</span></div>
         <div class="works-grid">
           ${g
             .slice(0, WORKS_SHOWN)
             .map(
-              (p, i) => `<button type="button" class="work reveal zoom" style="--i:${i}" data-i="${i}" aria-label="Ver foto ${i + 1}${p.caption ? `: ${esc(p.caption)}` : ''}">
-                <img src="${esc(p.url)}" alt="${esc(p.caption)}" loading="${i < 3 ? 'eager' : 'lazy'}" decoding="async">
+              (p, i) => `<button type="button" class="work reveal zoom ${p.kind === 'video' ? 'is-video' : ''}" style="--i:${i}" data-i="${i}" aria-label="${p.kind === 'video' ? 'Ver video' : 'Ver foto'} ${i + 1}${p.caption ? `: ${esc(p.caption)}` : ''}">
+                ${
+                  p.kind === 'video'
+                    ? `<video src="${esc(p.url)}#t=0.1" muted playsinline preload="metadata" tabindex="-1" aria-hidden="true"></video><span class="work-play" aria-hidden="true"></span>`
+                    : `<img src="${esc(p.url)}" alt="${esc(p.caption)}" loading="${i < 3 ? 'eager' : 'lazy'}" decoding="async">`
+                }
                 ${i === WORKS_SHOWN - 1 && g.length > WORKS_SHOWN ? `<span class="work-more">+${g.length - WORKS_SHOWN}</span>` : ''}
               </button>`,
             )
@@ -136,7 +143,7 @@ function render(hours) {
       <div class="biz-head load-in">
         ${avatarHtml(b, 'avatar-lg', { eager: true })}
         <div>
-          <h1>${esc(b.name)}</h1>
+          <h1>${esc(b.name)}${b.elite ? ' <span class="elite-badge" title="Negocio Élite en Vení">Élite</span>' : ''}</h1>
           ${b.rating ? `<a class="rating-link" href="#resenas">${ratingHtml(b.rating, { long: true })}</a>` : ''}
           <span class="pill">${esc(b.categoryLabel)}</span>
           <span class="muted small">&nbsp;${esc(b.city)}, ${esc(b.countryName)}</span>
@@ -198,8 +205,13 @@ function render(hours) {
 
     <aside class="card booking load-in" style="--d:2" id="booking">
       <h2>Agenda tu cita</h2>
-      <p class="muted small" id="booking-hint">Elige un servicio de la lista para empezar.</p>
-      <div id="booking-body"></div>
+      ${
+        b.accepting === false
+          ? `<p class="muted small">Este negocio no está recibiendo reservas por Vení en este momento.${b.whatsapp ? ' Escríbele por WhatsApp para agendar.' : ''}</p>
+             ${b.whatsapp ? `<a class="btn btn-wa" href="${esc(waLink(b.whatsapp, `Hola ${b.name}, quiero agendar una cita.`))}" target="_blank" rel="noopener">Escribir por WhatsApp</a>` : ''}`
+          : `<p class="muted small" id="booking-hint">Elige un servicio de la lista para empezar.</p>
+      <div id="booking-body"></div>`
+      }
     </aside>`;
 
   $('.works-grid')?.addEventListener('click', (e) => {
@@ -215,7 +227,9 @@ function render(hours) {
 
   $('#svc-list').addEventListener('click', (e) => {
     const btn = e.target.closest('.svc');
-    if (btn) selectService(Number(btn.dataset.id), true);
+    if (!btn) return;
+    if (b.accepting === false) return toast('Este negocio no está recibiendo reservas por Vení ahora. Escríbele por WhatsApp.', 'err');
+    selectService(Number(btn.dataset.id), true);
   });
 }
 
